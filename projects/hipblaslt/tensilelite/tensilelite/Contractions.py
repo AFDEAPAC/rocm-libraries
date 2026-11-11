@@ -873,8 +873,8 @@ class ProblemPredicate(Properties.Predicate):
             if skGrid or skWorkspace or skArgs:
                 rv += [cls('BatchSizeEqual', index=0, value=1)]
 
-        # Exact-size custom kernels record the M/N/K window they won. Without
-        # it, a multi-solution lookup also accepts the neighboring tile.
+        # Exact-size custom kernels record the smallest M/N/K they won. Without
+        # it, a multi-solution lookup also accepts them at smaller sizes.
         size_bounds = state.get("CustomKernelSizePredicate") if hasattr(state, "get") else None
         if size_bounds:
             for bound in size_bounds:
