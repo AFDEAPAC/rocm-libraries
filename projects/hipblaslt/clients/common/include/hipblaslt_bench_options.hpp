@@ -9,7 +9,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -26,6 +29,18 @@
 // positions 1 to N-1 of that list and keeps position 0, the heuristic's top solution, as the
 // reference and the --skip_slow_solution_ratio baseline, so a sweep that stopped at position N can
 // be resumed there. print_solution_list prints the final list as position:index pairs.
+//
+// skip_faulting_solutions runs the search in child hipblaslt-bench processes, since a solution
+// that faults ends the process that ran it. Each child takes its skip list, solution_start, and
+// search_keep_index from the search_*_env variables and writes its progress, one record per line,
+// to the file in search_progress_env: "list" and the solution indices left after the skip list,
+// "start" and the index of each solution before it is prepared, "result", the index and mean
+// microseconds of each solution measured, and "end" once its search is done. A child that stops
+// after a "start" without an "end" ended on that solution, which the next child skips, resuming
+// at next_solution_start. search_keep_index names the fastest solution measured so far; the child
+// keeps it after position 0 even when solution_start removes it, so the last child, whose search
+// completes, picks the winner among every solution that ran. search_test_fault_env names a
+// solution at which a child aborts, for testing.
 namespace hipblaslt_bench_options
 {
     inline std::string& skip_solution_index_str()
@@ -92,5 +107,134 @@ namespace hipblaslt_bench_options
     {
         static bool v = false;
         return v;
+    }
+
+    inline constexpr char search_progress_env[]   = "HIPBLASLT_BENCH_SEARCH_PROGRESS";
+    inline constexpr char search_skip_env[]       = "HIPBLASLT_BENCH_SEARCH_SKIP";
+    inline constexpr char search_start_env[]      = "HIPBLASLT_BENCH_SEARCH_START";
+    inline constexpr char search_keep_env[]       = "HIPBLASLT_BENCH_SEARCH_KEEP";
+    inline constexpr char search_test_fault_env[] = "HIPBLASLT_BENCH_SEARCH_TEST_FAULT";
+
+    struct SearchProgress
+    {
+        std::vector<int32_t>                    list;
+        int32_t                                 started  = -1;
+        bool                                    finished = false;
+        std::vector<std::pair<int32_t, double>> results;
+    };
+
+    inline bool& skip_faulting_solutions()
+    {
+        static bool v = false;
+        return v;
+    }
+
+    inline int32_t& search_keep_index()
+    {
+        static int32_t v = -1;
+        return v;
+    }
+
+    inline const char* search_progress_path()
+    {
+        const char* path = std::getenv(search_progress_env);
+        return path && *path ? path : nullptr;
+    }
+
+    inline void apply_search_child_environment()
+    {
+        if(!search_progress_path())
+            return;
+        if(const char* skip = std::getenv(search_skip_env))
+            skip_solution_index_str() = skip;
+        if(const char* start = std::getenv(search_start_env))
+            solution_start() = std::stoi(start);
+        if(const char* keep = std::getenv(search_keep_env))
+            search_keep_index() = std::stoi(keep);
+    }
+
+    // Each record is written and closed before the child goes on, so it survives a fault.
+    inline void record_search_progress(std::string const& line)
+    {
+        if(const char* path = search_progress_path())
+            std::ofstream(path, std::ios::app) << line << '\n';
+    }
+
+    inline void record_search_list(std::vector<int32_t> const& indices)
+    {
+        if(!search_progress_path())
+            return;
+        std::string line = "list";
+        for(int32_t index : indices)
+            line += " " + std::to_string(index);
+        record_search_progress(line);
+    }
+
+    inline void record_search_start(int32_t index)
+    {
+        if(!search_progress_path())
+            return;
+        record_search_progress("start " + std::to_string(index));
+        const char* fault = std::getenv(search_test_fault_env);
+        if(fault && *fault && std::stoi(fault) == index)
+            std::abort();
+    }
+
+    inline void record_search_result(int32_t index, double time_us)
+    {
+        if(search_progress_path())
+            record_search_progress("result " + std::to_string(index) + " "
+                                   + std::to_string(time_us));
+    }
+
+    inline void record_search_end()
+    {
+        if(search_progress_path())
+            record_search_progress("end");
+    }
+
+    inline SearchProgress parse_search_progress(std::string const& text)
+    {
+        SearchProgress progress;
+        // A line without its newline was cut short by the fault and is ignored.
+        for(size_t pos = 0, end; (end = text.find('\n', pos)) != std::string::npos; pos = end + 1)
+        {
+            std::istringstream line(text.substr(pos, end - pos));
+            std::string        record;
+            line >> record;
+            int32_t index;
+            double  time_us;
+            if(record == "list")
+            {
+                progress.list.clear();
+                while(line >> index)
+                    progress.list.push_back(index);
+            }
+            else if(record == "start" && line >> index)
+            {
+                progress.started  = index;
+                progress.finished = false;
+            }
+            else if(record == "result" && line >> index >> time_us)
+                progress.results.emplace_back(index, time_us);
+            else if(record == "end")
+                progress.finished = true;
+        }
+        return progress;
+    }
+
+    inline int32_t
+        next_solution_start(std::vector<int32_t> const& list, int32_t start, int32_t faulted)
+    {
+        const auto found = std::find(list.begin(), list.end(), faulted);
+        if(found == list.end())
+            throw std::invalid_argument("Solution " + std::to_string(faulted)
+                                        + " is not in the solution list");
+        // Skipping the faulted solution moves the ones after it up a position.
+        const int32_t position = static_cast<int32_t>(found - list.begin());
+        if(position >= std::max(start, 1))
+            return position;
+        // Position 0 or the kept solution faulted, before any solution from start ran.
+        return start > 1 ? start - 1 : 0;
     }
 }

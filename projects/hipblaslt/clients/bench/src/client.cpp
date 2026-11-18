@@ -34,11 +34,25 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <limits>
+#include <map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+
+#ifdef __linux__
+#include <cerrno>
+#include <csignal>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
 
 #include "efficiency_monitor.hpp"
 
@@ -265,6 +279,127 @@ bool tuning_path_compare_git_version(const char* tuningEnv)
     hipblaslt_cout << "The hipBLASLt git version and the tuning file git version are not the same."
                    << std::endl;
     return false;
+}
+
+// --skip_faulting_solutions: runs this command in child processes until one completes its search,
+// skipping each solution a child ended on, and returns the exit code of the last child.
+int search_in_child_processes(char* argv[])
+{
+#ifdef __linux__
+    namespace opt = hipblaslt_bench_options;
+
+    const char* tmp = getenv("TMPDIR");
+    std::string dir = std::string(tmp && *tmp ? tmp : "/tmp") + "/hipblaslt-bench-XXXXXX";
+    if(!mkdtemp(dir.data()))
+        throw std::runtime_error("--skip_faulting_solutions: cannot create " + dir + ": "
+                                 + strerror(errno));
+    const std::string progressPath = dir + "/progress";
+
+    std::vector<std::string> inherited;
+    for(char** entry = environ; *entry; entry++)
+    {
+        const std::string variable(*entry);
+        bool              ours = false;
+        for(const char* name : {opt::search_progress_env,
+                                opt::search_skip_env,
+                                opt::search_start_env,
+                                opt::search_keep_env})
+            ours = ours || variable.rfind(std::string(name) + "=", 0) == 0;
+        if(!ours)
+            inherited.push_back(variable);
+    }
+
+    std::string               skip  = opt::skip_solution_index_str();
+    int32_t                   start = opt::solution_start();
+    int32_t                   keep  = -1;
+    std::vector<int32_t>      faulted;
+    std::map<int32_t, double> fastest;
+    int                       exitCode = 0;
+    for(int run = 1;; run++)
+    {
+        std::ofstream(progressPath, std::ios::trunc);
+        std::vector<std::string> env = inherited;
+        env.push_back(std::string(opt::search_progress_env) + "=" + progressPath);
+        env.push_back(std::string(opt::search_skip_env) + "=" + skip);
+        env.push_back(std::string(opt::search_start_env) + "=" + std::to_string(start));
+        env.push_back(std::string(opt::search_keep_env) + "=" + std::to_string(keep));
+        std::vector<char*> envp;
+        for(auto& variable : env)
+            envp.push_back(variable.data());
+        envp.push_back(nullptr);
+
+        // Between fork and execve the child may only make async-signal-safe calls.
+        const pid_t parent = getpid();
+        const pid_t child  = fork();
+        if(child < 0)
+            throw std::runtime_error(std::string("--skip_faulting_solutions: fork failed: ")
+                                     + strerror(errno));
+        if(child == 0)
+        {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if(getppid() == parent)
+                execve("/proc/self/exe", argv, envp.data());
+            _exit(127);
+        }
+        int status = 0;
+        while(waitpid(child, &status, 0) < 0)
+            if(errno != EINTR)
+                throw std::runtime_error(std::string("--skip_faulting_solutions: waitpid failed: ")
+                                         + strerror(errno));
+        exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+
+        std::stringstream text;
+        text << std::ifstream(progressPath).rdbuf();
+        const opt::SearchProgress progress = opt::parse_search_progress(text.str());
+        if(progress.finished || progress.started < 0)
+            break;
+
+        const int32_t solution = progress.started;
+        hipblaslt_cout << "--skip_faulting_solutions: solution " << solution << " ended run " << run
+                       << " with "
+                       << (WIFSIGNALED(status) ? "signal " + std::to_string(WTERMSIG(status))
+                                               : "exit code " + std::to_string(exitCode))
+                       << "; skipping it and resuming the search" << std::endl;
+        faulted.push_back(solution);
+        start = opt::next_solution_start(progress.list, start, solution);
+        skip += (skip.empty() ? "" : ",") + std::to_string(solution);
+
+        for(auto const& [index, time_us] : progress.results)
+        {
+            auto found    = fastest.emplace(index, time_us).first;
+            found->second = std::min(found->second, time_us);
+        }
+        fastest.erase(solution);
+        keep        = -1;
+        double best = std::numeric_limits<double>::infinity();
+        for(auto const& [index, time_us] : fastest)
+            if(time_us < best)
+            {
+                best = time_us;
+                keep = index;
+            }
+        // The next run measures its position 0 anyway.
+        const auto first = std::find_if(progress.list.begin(),
+                                        progress.list.end(),
+                                        [solution](int32_t index) { return index != solution; });
+        if(first != progress.list.end() && *first == keep)
+            keep = -1;
+    }
+    std::remove(progressPath.c_str());
+    rmdir(dir.c_str());
+
+    if(!faulted.empty())
+    {
+        hipblaslt_cout << "--skip_faulting_solutions: skipped " << faulted.size()
+                       << " solutions that ended a run:";
+        for(size_t i = 0; i < faulted.size(); i++)
+            hipblaslt_cout << (i ? "," : " ") << faulted[i];
+        hipblaslt_cout << std::endl;
+    }
+    return exitCode;
+#else
+    throw std::invalid_argument("--skip_faulting_solutions is supported only on Linux");
+#endif
 }
 
 int main(int argc, char* argv[])
@@ -630,6 +765,12 @@ try
          "solution, as the reference and the --skip_slow_solution_ratio baseline, to resume a sweep "
          "that stopped at position N.")
 
+        ("skip_faulting_solutions",
+         bool_switch(&hipblaslt_bench_options::skip_faulting_solutions())->default_value(false),
+         "Run the solution search in child hipblaslt-bench processes (Linux only). When a solution "
+         "ends a child, for example with a GPU memory access fault, add it to --skip_solution_index "
+         "and resume the search after it, so the winner is picked from the solutions that ran.")
+
         ("print_solution_list",
          bool_switch(&hipblaslt_bench_options::print_solution_list())->default_value(false),
          "Print the solution list as position:solution index pairs before running it.")
@@ -756,6 +897,7 @@ try
         return 1;
     }
 
+    hipblaslt_bench_options::apply_search_child_environment();
     try
     {
         hipblaslt_bench_options::skip_solution_index()
@@ -848,6 +990,8 @@ try
     EfficiencyMonitor& perf_monitor = getEfficiencyMonitor();
     perf_monitor.set_device_id(device_id);
 
+    if(datafile && hipblaslt_bench_options::skip_faulting_solutions())
+        throw std::invalid_argument("--skip_faulting_solutions does not support --yaml or --data");
     if(datafile)
         return hipblaslt_bench_datafile(filter, any_stride, props);
 
@@ -1039,6 +1183,9 @@ try
     if(arg.algo_method == 2 && hipblaslt_bench_options::is_skipped_solution(arg.solution_index))
         throw std::invalid_argument("--solution_index " + std::to_string(arg.solution_index)
                                     + " is listed in --skip_solution_index");
+    if(arg.algo_method == 2 && hipblaslt_bench_options::skip_faulting_solutions())
+        throw std::invalid_argument(
+            "--skip_faulting_solutions needs a solution search, not --algo_method index");
 
     if(verify)
     {
@@ -1066,7 +1213,10 @@ try
     }
 
     arg.norm_check_assert = false;
-    int status            = run_bench_test(arg, filter, any_stride, props);
+    int status            = hipblaslt_bench_options::skip_faulting_solutions()
+                         && !hipblaslt_bench_options::search_progress_path()
+                                ? search_in_child_processes(argv)
+                                : run_bench_test(arg, filter, any_stride, props);
     freeEfficiencyMonitor();
     return status;
 }

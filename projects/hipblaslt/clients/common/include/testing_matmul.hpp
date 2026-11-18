@@ -3196,12 +3196,32 @@ void testing_matmul_with_bias(const Arguments& arg,
         hipblaslt_cout << "Skipped " << total - kept << " of " << total
                        << " solutions listed in --skip_solution_index" << std::endl;
     }
+    if(hipblaslt_bench_options::search_progress_path())
+    {
+        std::vector<int32_t> indices;
+        for(auto& result : heuristicResult)
+            indices.push_back(hipblaslt_ext::getIndexFromAlgo(result.algo));
+        hipblaslt_bench_options::record_search_list(indices);
+    }
     const size_t solutionStart
         = std::min<size_t>(hipblaslt_bench_options::solution_start(), heuristicResult.size());
     if(solutionStart > 1)
     {
-        heuristicResult.erase(heuristicResult.begin() + 1, heuristicResult.begin() + solutionStart);
-        heuristicTuningIndex.erase(heuristicTuningIndex.begin() + 1,
+        size_t eraseFrom = 1;
+        for(size_t sol = 1; sol < solutionStart; sol++)
+        {
+            if(hipblaslt_ext::getIndexFromAlgo(heuristicResult[sol].algo)
+               == hipblaslt_bench_options::search_keep_index())
+            {
+                std::swap(heuristicResult[1], heuristicResult[sol]);
+                std::swap(heuristicTuningIndex[1], heuristicTuningIndex[sol]);
+                eraseFrom = 2;
+                break;
+            }
+        }
+        heuristicResult.erase(heuristicResult.begin() + eraseFrom,
+                              heuristicResult.begin() + solutionStart);
+        heuristicTuningIndex.erase(heuristicTuningIndex.begin() + eraseFrom,
                                    heuristicTuningIndex.begin() + solutionStart);
         hipblaslt_cout << "Solution list resumes at position " << solutionStart << std::endl;
     }
@@ -3715,6 +3735,8 @@ void testing_matmul_with_bias(const Arguments& arg,
 
         for(size_t sol = 0; sol < heuristicResult.size(); sol++)
         {
+            hipblaslt_bench_options::record_search_start(
+                hipblaslt_ext::getIndexFromAlgo(heuristicResult[sol].algo));
             if((arg.unit_check || arg.norm_check || arg.allclose_check) && arg.c_equal_d)
             {
                 for(int i = 0; i < gemm_count; i++)
@@ -4148,6 +4170,8 @@ void testing_matmul_with_bias(const Arguments& arg,
                     hipblaslt_atol,
                     hipblaslt_rtol);
             }
+            hipblaslt_bench_options::record_search_result(
+                hipblaslt_ext::getIndexFromAlgo(heuristicResult[sol].algo), gpu_time_used);
             if(best_gpu_time > gpu_time_used)
             {
                 best_sol      = sol;
@@ -4206,6 +4230,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                 best_atol,
                 best_rtol);
         }
+        hipblaslt_bench_options::record_search_end();
     }
 
     for(auto it : ptrs)
