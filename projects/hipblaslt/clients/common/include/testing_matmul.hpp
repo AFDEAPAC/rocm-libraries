@@ -32,6 +32,7 @@
 #include "efficiency_monitor.hpp"
 #include "flops.hpp"
 #include "hipBuffer.hpp"
+#include "hipblaslt_bench_options.hpp"
 #include "hipblaslt_datatype2string.hpp"
 #include "hipblaslt_init.hpp"
 #include "hipblaslt_math.hpp"
@@ -3175,6 +3176,42 @@ void testing_matmul_with_bias(const Arguments& arg,
             }
             workspace_size = max_workspace_size;
         }
+    }
+
+    if(!hipblaslt_bench_options::skip_solution_index().empty())
+    {
+        const size_t total = heuristicResult.size();
+        size_t       kept  = 0;
+        for(size_t sol = 0; sol < total; sol++)
+        {
+            if(hipblaslt_bench_options::is_skipped_solution(
+                   hipblaslt_ext::getIndexFromAlgo(heuristicResult[sol].algo)))
+                continue;
+            heuristicResult[kept]      = heuristicResult[sol];
+            heuristicTuningIndex[kept] = heuristicTuningIndex[sol];
+            kept++;
+        }
+        heuristicResult.resize(kept);
+        heuristicTuningIndex.resize(kept);
+        hipblaslt_cout << "Skipped " << total - kept << " of " << total
+                       << " solutions listed in --skip_solution_index" << std::endl;
+    }
+    const size_t solutionStart
+        = std::min<size_t>(hipblaslt_bench_options::solution_start(), heuristicResult.size());
+    if(solutionStart > 1)
+    {
+        heuristicResult.erase(heuristicResult.begin() + 1, heuristicResult.begin() + solutionStart);
+        heuristicTuningIndex.erase(heuristicTuningIndex.begin() + 1,
+                                   heuristicTuningIndex.begin() + solutionStart);
+        hipblaslt_cout << "Solution list resumes at position " << solutionStart << std::endl;
+    }
+    if(hipblaslt_bench_options::print_solution_list())
+    {
+        hipblaslt_cout << "Solution list:";
+        for(size_t sol = 0; sol < heuristicResult.size(); sol++)
+            hipblaslt_cout << " " << sol << ":"
+                           << hipblaslt_ext::getIndexFromAlgo(heuristicResult[sol].algo);
+        hipblaslt_cout << std::endl;
     }
 
     returnedAlgoCount = heuristicResult.size();

@@ -26,6 +26,7 @@
 
 #include "program_options.hpp"
 
+#include "hipblaslt_bench_options.hpp"
 #include "hipblaslt_data.hpp"
 #include "hipblaslt_datatype2string.hpp"
 #include "hipblaslt_parse_data.hpp"
@@ -616,6 +617,23 @@ try
           "Skip condition: (current solution's warm up time * ratio) > best solution's warm up time. "
           "Ratio range: 0 ~ 1. 0 means no skip.")
 
+        ("skip_solution_index",
+         value<std::string>(&hipblaslt_bench_options::skip_solution_index_str())->default_value(""),
+         "Leave these solution indices out of the solution list: indices and inclusive ranges separated "
+         "by commas, for example 56046-56068,55825. Use it to step over solutions that fault on the "
+         "problem. Positions the bench prints, such as in \"Skip solution:\", refer to the list after "
+         "this filter.")
+
+        ("solution_start",
+         value<int32_t>(&hipblaslt_bench_options::solution_start())->default_value(0),
+         "Remove positions 1 to N-1 of the solution list and keep position 0, the heuristic's top "
+         "solution, as the reference and the --skip_slow_solution_ratio baseline, to resume a sweep "
+         "that stopped at position N.")
+
+        ("print_solution_list",
+         bool_switch(&hipblaslt_bench_options::print_solution_list())->default_value(false),
+         "Print the solution list as position:solution index pairs before running it.")
+
         ("splitk",
          valueVec<uint32_t>(&gsu_vector),
          "[Tuning parameter] Set split K for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)")
@@ -735,6 +753,23 @@ try
     {
         hipblaslt_cerr << "Currently workgroup mapping only supports api_method mix or cpp."
                        << std::endl;
+        return 1;
+    }
+
+    try
+    {
+        hipblaslt_bench_options::skip_solution_index()
+            = hipblaslt_bench_options::parse_solution_index_list(
+                hipblaslt_bench_options::skip_solution_index_str());
+    }
+    catch(std::invalid_argument const& error)
+    {
+        hipblaslt_cerr << "--skip_solution_index: " << error.what() << std::endl;
+        return 1;
+    }
+    if(hipblaslt_bench_options::solution_start() < 0)
+    {
+        hipblaslt_cerr << "--solution_start must be 0 or more" << std::endl;
         return 1;
     }
 
@@ -1000,6 +1035,10 @@ try
     if(arg.skip_slow_solution_ratio < 0 || arg.skip_slow_solution_ratio > 1)
         throw std::invalid_argument(
             "Valid value for --skip_slow_solution_ratio is in range (0.0 ~ 1.0).");
+
+    if(arg.algo_method == 2 && hipblaslt_bench_options::is_skipped_solution(arg.solution_index))
+        throw std::invalid_argument("--solution_index " + std::to_string(arg.solution_index)
+                                    + " is listed in --skip_solution_index");
 
     if(verify)
     {
