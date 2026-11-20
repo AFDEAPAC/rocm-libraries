@@ -32,6 +32,7 @@
 #include "hipblaslt_test.hpp"
 #include "singletons.hpp"
 #include <cinttypes>
+#include <cstdlib>
 #include <hipblaslt/hipblaslt.h>
 
 #define MEM_MAX_GUARD_PAD 8192
@@ -130,18 +131,26 @@ public:
     {
     }
 
+    // Local MxP sweep build: pageable instead of hipHostMalloc, because pinning several hundred GB
+    // of fragmented host memory takes minutes per process; the timed GEMMs never touch host memory.
+    static hipError_t pageable_free(void* p)
+    {
+        std::free(p);
+        return hipSuccess;
+    }
+
     h_memory(size_t size, size_t capacity, bool use_HMM = false)
         : hip_memory(size, capacity, false)
     {
-        char* d = nullptr;
-        if(hipHostMalloc(&d, capacity) != hipSuccess)
+        char* d = capacity ? static_cast<char*>(std::aligned_alloc(4096, (capacity + 4095) / 4096 * 4096))
+                           : nullptr;
+        if(capacity && !d)
         {
             hipblaslt_cerr << "Error allocating (" << (m_size >> 30) << " GB) host memory"
                            << std::endl;
-            d      = nullptr;
             m_size = m_capacity = 0;
         }
-        m_d.reset(d);
+        m_d = std::unique_ptr<char, decltype(&hipHostFree)>(d, &pageable_free);
     }
 
     char* get()
