@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -176,8 +177,9 @@ namespace hipblaslt_bench_options
             return;
         record_search_progress("start " + std::to_string(index));
         const char* fault = std::getenv(search_test_fault_env);
+        // abort is poisoned in hipblaslt-test (utility.hpp), which includes this header after it.
         if(fault && *fault && std::stoi(fault) == index)
-            std::abort();
+            std::raise(SIGABRT);
     }
 
     inline void record_search_result(int32_t index, double time_us)
