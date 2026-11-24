@@ -3320,7 +3320,7 @@ rocblaslt_status
         // under a different adaptive hint can re-select, and give it enough
         // workspace for a re-grid or a re-selection. A tuning-file result is not
         // tagged; the other results and AlgoCheck report the plain size.
-        if(prob.adaptive_sm_count && !override_success && *returnAlgoCount > 0
+        if(prob.adaptive_sm_count && !override_success && !routedToRocRoller && *returnAlgoCount > 0
            && heuristicResultsArray[0].state == rocblaslt_status_success
            && *(int*)heuristicResultsArray[0].algo.data >= 0)
         {
