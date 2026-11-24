@@ -235,24 +235,29 @@ def custom_arg_for_metadata(meta_arg):
 
 
 def is_streamk_metadata(args):
-    """True when a custom.config arg list carries the Stream-K kernargs.
+    """True when a custom.config arg list carries rocRoller's Stream-K kernargs.
 
-    The kernel name is not consulted; presence of the decomposition
-    arguments is the signal, the same way _hasRocRollerWgmArgs works.
+    The kernel name is not consulted. The signal is one of the ten hoisted
+    values, the same way _hasRocRollerWgmArgs works. AddressWorkspace and
+    AddressSynchronizer are not enough: Tensile's own Stream-K custom kernels
+    use those two slots and are not this decomposition.
     """
-    roles = frozenset(SK_ROLE_ORDER) | frozenset(SK_POINTER_ROLES)
+    roles = frozenset(SK_ROLE_ORDER)
     return any(arg.get("semantic") in roles for arg in args)
 
 
 def is_streamk_kernel_metadata(kernel_meta):
-    """True when one ``amdhsa.kernels`` entry declares a Stream-K kernarg.
+    """True when one ``amdhsa.kernels`` entry declares a rocRoller Stream-K kernarg.
 
-    The raw-metadata counterpart of is_streamk_metadata: the same stable
-    names and expression classification CustomKernels maps the args with.
+    The raw-metadata counterpart of is_streamk_metadata. Scratch pointer names
+    are ignored: Tensile Stream-K kernels declare the same scratch contract.
     """
+    pointer_names = {"SCRATCH_None", "SCRATCH_ZeroedBeforeAndAfter"}
     for meta_arg in kernel_meta.get(".args") or []:
-        if meta_arg.get(".name") in STABLE_NAME_TO_SEMANTIC:
+        name = meta_arg.get(".name")
+        if name in STABLE_NAME_TO_SEMANTIC and name not in pointer_names:
             return True
-        if custom_arg_for_metadata(meta_arg) is not None:
+        classified = custom_arg_for_metadata(meta_arg)
+        if classified is not None and classified.get("semantic") in SK_ROLE_ORDER:
             return True
     return False

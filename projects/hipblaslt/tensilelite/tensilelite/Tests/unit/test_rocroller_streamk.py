@@ -416,6 +416,21 @@ def _without_streamk_args(kernel):
     return meta
 
 
+def test_scratch_pointers_alone_are_not_a_rocroller_streamk_kernel():
+    # Tensile Stream-K custom kernels carry AddressWorkspace and
+    # AddressSynchronizer too. Those slots do not make the kernel rocRoller's.
+    name, kernel = _kernels()[0]
+    meta = _streamk_metadata_yaml(kernel)
+    meta["amdhsa.kernels"][0][".args"] = [
+        a for a in kernel["args"]
+        if _metadataArgToCustomArg(a)["semantic"] not in set(SK_ROLE_ORDER)
+    ]
+    ck = _buildCustomKernelFromMetadata(name, meta, _streamk_config(kernel["macrotile"]))
+    assert ck["grid"] != ["RocRollerStreamK", "One", "One"]
+    assert ck["workspaceType"] == "None"
+    assert ck["occupancy"] == 0
+
+
 def test_a_kernel_without_streamk_args_records_no_occupancy():
     # Only the rocRoller Stream-K grid reads occupancy; recording it for any
     # other kernel would change its library entry for nothing.
