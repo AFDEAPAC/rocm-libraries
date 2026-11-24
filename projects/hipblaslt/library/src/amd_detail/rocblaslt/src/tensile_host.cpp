@@ -6487,7 +6487,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         // already been cleared on this problem.
         if(routedToRocRoller)
         {
-            auto chosen = solutionAt(*reinterpret_cast<int*>(algo->data));
+            auto chosen = solutionAt(*reinterpret_cast<const int*>(algo->data));
             if(!chosen || chosen->customKernel.generated || chosen->customKernel.name.empty()
                || chosen->customKernel.unroll <= 0)
             {
