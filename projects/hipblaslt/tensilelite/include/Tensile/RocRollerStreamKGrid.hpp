@@ -157,13 +157,6 @@ namespace TensileLite
         return static_cast<uint32_t>(std::max(1, grid));
     }
 
-    /// Grid written into a flag region of flagElements ints. At least one
-    /// workgroup; a wider grid would write the next region.
-    inline uint32_t rocRollerStreamKApplyFlagClamp(uint32_t grid, uint32_t flagElements)
-    {
-        return std::max(1u, std::min(grid, flagElements));
-    }
-
     /**
      * Scalar inputs to assembleRocRollerStreamKGrid.
      *

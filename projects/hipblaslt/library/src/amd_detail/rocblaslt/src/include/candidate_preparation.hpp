@@ -28,4 +28,10 @@ namespace rocblaslt
     {
         return rocblaslt_status_invalid_value;
     }
+
+    inline rocblaslt_status statusForRocRollerStreamKBatch(
+        TensileLite::RocRollerStreamKBatchError const&)
+    {
+        return rocblaslt_status_invalid_value;
+    }
 }

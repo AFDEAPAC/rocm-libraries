@@ -465,7 +465,7 @@ namespace TensileLite
         for(size_t extent : req.batch)
         {
             if(extent != 1)
-                throw std::runtime_error(
+                throw RocRollerStreamKBatchError(
                     "rocRoller Stream-K kernels launch a single batch; the grid "
                     "counts every batch and the kernargs do not");
         }
@@ -494,12 +494,22 @@ namespace TensileLite
         if(!plan.useOrigami)
             return plan.fallbackGrid;
 
-        // chooseStreamKGridSize returns origami's answer with no clamp. Clamping
-        // a data-parallel grid (one workgroup per tile) down to
-        // StreamKFlagElements makes tiles/grid >= 2 and the launch then refuses
-        // a problem rocRoller runs. The synchronizer buffer is far larger than
-        // that flag-element count, so the unclamped grid fits it.
-        return TensileLite::rocRollerStreamKGrid(plan.inputs, *(hipAMDGPU->analyticalHardware));
+        // chooseStreamKGridSize returns this answer unchanged. Each problem's
+        // Stream-K flag slot is StreamKFlagElements ints (c_syncSkSlotElements),
+        // and rocRoller writes a flag only from a workgroup that holds a partial
+        // tile, which is tiles % grid != 0. A data-parallel grid (one workgroup
+        // per tile, so the remainder is 0) writes no flags and may be wider than
+        // the slot. A grid that does write flags and is wider than the slot is
+        // clamped, the same line Tensile's own Stream-K path draws.
+        uint32_t grid
+            = TensileLite::rocRollerStreamKGrid(plan.inputs, *(hipAMDGPU->analyticalHardware));
+        uint64_t tiles = 1;
+        if(plan.inputs.tileM != 0 && plan.inputs.tileN != 0)
+            tiles = ((plan.inputs.m + plan.inputs.tileM - 1) / plan.inputs.tileM)
+                    * ((plan.inputs.n + plan.inputs.tileN - 1) / plan.inputs.tileN);
+        if(grid > StreamKFlagElements && grid != 0 && tiles % grid != 0)
+            grid = StreamKFlagElements;
+        return grid;
     }
 
 

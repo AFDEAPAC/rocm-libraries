@@ -6933,6 +6933,11 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         log_error(__func__, e.what());
         status = rocblaslt::statusForRocRollerStreamKDataParallel(e);
     }
+    catch(const TensileLite::RocRollerStreamKBatchError& e)
+    {
+        log_error(__func__, e.what());
+        status = rocblaslt::statusForRocRollerStreamKBatch(e);
+    }
     catch(const TensileLite::UniformSummationOrderError& e)
     {
         log_error(__func__, e.what());
@@ -7430,6 +7435,11 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
     {
         log_error(__func__, e.what());
         status = rocblaslt::statusForRocRollerStreamKDataParallel(e);
+    }
+    catch(const TensileLite::RocRollerStreamKBatchError& e)
+    {
+        log_error(__func__, e.what());
+        status = rocblaslt::statusForRocRollerStreamKBatch(e);
     }
     catch(const TensileLite::UniformSummationOrderError& e)
     {

@@ -720,6 +720,37 @@ TEST(CustomKernelTest, RocRollerStreamKEmptyProblemLaunches)
     }
 }
 
+// Occupancy 19 on a 16x16 tile of a 2048x2048 problem is a data-parallel
+// origami answer: one workgroup per tile, 16384 of them, wider than the
+// flag slot. The launch must keep that grid. Clamping it to the slot would
+// leave eight tiles per workgroup and the data-parallel check would refuse
+// a problem rocRoller runs. The numWGs kernarg is the same value.
+TEST(CustomKernelTest, RocRollerStreamKOrigamiGridIsNotClamped)
+{
+    hip::HipAMDGPU device;
+    device.processor          = AMDGPU::Processor::gfx950;
+    device.computeUnitCount   = TensileLite::testing::_SPX_CU;
+    device.analyticalHardware = std::make_shared<origami::hardware_t>(
+        origami::hardware_t::get_hardware_for_arch(origami::hardware_t::architecture_t::gfx950,
+                                                   TensileLite::testing::_SPX_CU,
+                                                   163840,
+                                                   262144,
+                                                   4 * 1024 * 1024,
+                                                   2100000));
+
+    RocRollerStreamKProbe probe(16, 0, true, 2048, 2048);
+    probe.solution.customKernel.occupancy        = 19;
+    probe.solution.sizeMapping.workspaceSizePerElemC = 4;
+    probe.problem.setWorkspaceSize(size_t{1} << 28);
+
+    auto const launch = probe.launch();
+    EXPECT_EQ(launch.numWorkGroups.x, 16384u);
+    ASSERT_GE(launch.args.size(), sizeof(uint32_t));
+    uint32_t numWGs = 0;
+    std::memcpy(&numWGs, launch.args.data(), sizeof(numWGs));
+    EXPECT_EQ(numWGs, 16384u);
+}
+
 // Only rocRoller Stream-K kernels are refused, and only they resolve its grid.
 TEST(CustomKernelTest, OnlyRocRollerStreamKKernelsUseItsGrid)
 {
@@ -812,9 +843,6 @@ TEST(CustomKernelTest, RocRollerStreamKGridInputs)
     req.computeUnitCount = static_cast<int>(StreamKFlagElements) + 100;
     EXPECT_EQ(assembleRocRollerStreamKGrid(req, StreamKFlagElements).fallbackGrid,
               StreamKFlagElements);
-    EXPECT_EQ(rocRollerStreamKApplyFlagClamp(StreamKFlagElements + 10, StreamKFlagElements),
-              StreamKFlagElements);
-    EXPECT_EQ(rocRollerStreamKApplyFlagClamp(0, StreamKFlagElements), 1u);
 
     // Missing analytical hardware is the same fallback, even with occupancy.
     req.computeUnitCount       = 256;

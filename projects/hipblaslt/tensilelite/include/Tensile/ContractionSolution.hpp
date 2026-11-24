@@ -677,6 +677,20 @@ namespace TensileLite
     };
 
     /**
+     * Thrown when a rocRoller Stream-K launch is asked for a batch other than 1.
+     * The kernargs do not count batch. A distinct type so the host maps it to
+     * invalid_value, the same as the data-parallel refusal.
+     */
+    class RocRollerStreamKBatchError : public std::runtime_error
+    {
+    public:
+        explicit RocRollerStreamKBatchError(const std::string& what)
+            : std::runtime_error(what)
+        {
+        }
+    };
+
+    /**
      * Selection-time diagnostics for uniform summation order.
      *
      * Under uniform summation order the library filters out every solution it
@@ -1423,10 +1437,13 @@ namespace TensileLite
         // reproduced at all, so this falls back to the CU count honouring
         // smCountTarget and persistentMaxCUs, clamped to StreamKFlagElements.
         // So does missing analytical hardware, and an empty problem (M, N or
-        // batch 0), on which origami divides by the zero tile count. The
-        // origami answer itself is not clamped: chooseStreamKGridSize returns
-        // it unchanged, and a data-parallel grid of one workgroup per tile is
-        // larger than StreamKFlagElements for a small macrotile.
+        // batch 0), on which origami divides by the zero tile count.
+        // chooseStreamKGridSize returns the origami answer unchanged. The
+        // launch keeps that answer when no workgroup holds a partial tile
+        // (tiles % grid == 0), which is a data-parallel grid of one workgroup
+        // per tile and may exceed StreamKFlagElements. A grid that does write
+        // flags (tiles % grid != 0) and is wider than that slot is clamped to
+        // it: each problem's flag slot is StreamKFlagElements ints.
         // Defined in StreamK.cpp, next to the other Stream-K launch helpers.
         uint32_t rocRollerStreamKGrid(Problem const& problem, Hardware const& hardware) const;
 

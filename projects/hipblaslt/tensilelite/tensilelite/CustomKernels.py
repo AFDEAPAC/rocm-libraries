@@ -720,7 +720,10 @@ def _buildCustomKernelFromMetadata(kernelName, fullYaml, kernelConfig, problemTy
     workspaceSizePerElemC = 0
     if isRocRollerSK:
         workspaceType = "RocRollerStreamK"
-        workspaceSizePerElemC = _computeTypeBytes(kernelConfig, problemType=problemType)
+        # rocRoller accumulates in F32 and sizes the partial tile from that.
+        # The hipBLASLt rocRoller path rejects any other accumulator, so a
+        # logic-file compute type of half or double must not change the width.
+        workspaceSizePerElemC = 4
 
     return {
         "name": kernelName,

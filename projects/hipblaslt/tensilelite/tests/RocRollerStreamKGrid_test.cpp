@@ -531,8 +531,7 @@ TEST(RocRollerStreamKGrid, DecompositionCoversEveryTile)
                     in.aElementBits          = 4;
                     in.bElementBits          = 4;
 
-                    uint32_t const grid = rocRollerStreamKApplyFlagClamp(
-                        rocRollerStreamKGrid(in, hw), StreamKFlagElements);
+                    uint32_t const grid = rocRollerStreamKGrid(in, hw);
                     auto const k = evaluateRocRollerStreamKKernargs(
                         size.m, size.n, size.k, mt.m, mt.n, mt.k, grid);
 

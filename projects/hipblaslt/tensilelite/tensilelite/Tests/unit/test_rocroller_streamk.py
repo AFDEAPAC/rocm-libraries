@@ -472,15 +472,17 @@ def test_add_custom_config_detects_occupancy_only_for_streamk(tmp_path, streamk)
         assert "occupancy" not in detected
 
 
-@pytest.mark.parametrize("compute_type,expected", [("s", 4), ("h", 2), ("d", 8)])
-def test_streamk_workspace_is_sized_by_the_compute_type(compute_type, expected):
+@pytest.mark.parametrize("compute_type", ["s", "h", "d"])
+def test_streamk_workspace_is_four_bytes(compute_type):
+    # rocRoller accumulates in F32. A half or double compute type in the
+    # config must not shrink or widen the partial tile.
     name, kernel = _kernels()[0]
     ck = _buildCustomKernelFromMetadata(
         name,
         _streamk_metadata_yaml(kernel),
         _streamk_config(kernel["macrotile"], compute_type),
     )
-    assert ck["workspaceSizePerElemC"] == expected
+    assert ck["workspaceSizePerElemC"] == 4
 
 
 @pytest.mark.parametrize(
