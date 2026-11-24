@@ -521,7 +521,9 @@ def test_compute_type_bytes_follows_the_logic_problem_type():
         problemType={"ComputeDataType": _Double()},
         architecture="gfx950",
     )
-    assert ck["workspaceSizePerElemC"] == 8
+    # rocRoller accumulates in F32, so the logic-file type does not widen
+    # the partial tile. _computeTypeBytes above still follows that type.
+    assert ck["workspaceSizePerElemC"] == 4
 
 
 @pytest.mark.parametrize("architecture", ["gfx950", "gfx942"])
