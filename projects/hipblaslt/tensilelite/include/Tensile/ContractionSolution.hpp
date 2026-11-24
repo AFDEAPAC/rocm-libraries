@@ -1418,17 +1418,15 @@ namespace TensileLite
         // also sets a_transpose, b_transpose, mi and workgroup_mapping and uses
         // depthU for mt.k, which selects a different grid.
         //
-        // Two deviations, both documented at the definition:
-        //  * customKernel.occupancy == 0 (not recorded by the logic file) means
-        //    the grid cannot be reproduced at all, so this falls back to the CU
-        //    count honouring smCountTarget and persistentMaxCUs, clamped to
-        //    StreamKFlagElements. So does missing analytical hardware, and an
-        //    empty problem (M, N or batch 0), on which origami divides by the
-        //    zero tile count.
-        //  * the result is clamped to StreamKFlagElements, one int per workgroup
-        //    in the flag region. A wider grid writes into the next region.
-        //    The input assembly and both clamps live in RocRollerStreamKGrid.hpp
-        //    (assembleRocRollerStreamKGrid). See the definition.
+        // One deviation, documented at the definition: customKernel.occupancy
+        // == 0 (not recorded by the logic file) means the grid cannot be
+        // reproduced at all, so this falls back to the CU count honouring
+        // smCountTarget and persistentMaxCUs, clamped to StreamKFlagElements.
+        // So does missing analytical hardware, and an empty problem (M, N or
+        // batch 0), on which origami divides by the zero tile count. The
+        // origami answer itself is not clamped: chooseStreamKGridSize returns
+        // it unchanged, and a data-parallel grid of one workgroup per tile is
+        // larger than StreamKFlagElements for a small macrotile.
         // Defined in StreamK.cpp, next to the other Stream-K launch helpers.
         uint32_t rocRollerStreamKGrid(Problem const& problem, Hardware const& hardware) const;
 

@@ -449,11 +449,12 @@ TEST(RocRollerStreamKGrid, LeavesUnsetFieldsAtOrigamiDefaults)
     EXPECT_EQ(builtConfig.mt.k, in.tileK);
 }
 
-// ContractionSolution::rocRollerStreamKGrid clamps this solve's answer to
-// StreamKFlagElements because the flag region holds exactly that many ints.
-// These inputs have more tiles than CUs, so they sit outside the ranker's
-// Stream-K gate (numTiles < usableCUs). They pin the clamp: a grid above
-// StreamKFlagElements is limited to the flag region.
+// origami's answer is not clamped. chooseStreamKGridSize returns it unchanged,
+// and so does the launch. These inputs have more tiles than CUs, so they sit
+// outside the ranker's Stream-K gate (numTiles < usableCUs). A data-parallel
+// pick returns the whole tile count, which a 16x16 tile takes past
+// StreamKFlagElements; clamping that to the flag count would make
+// tiles/grid >= 2 and the launch would refuse a problem rocRoller runs.
 TEST(RocRollerStreamKGrid, OvershootsTheStreamKFlagRegion)
 {
     origami::hardware_t const hw = makeGfx950Hardware(); // 256 CUs

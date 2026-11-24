@@ -218,8 +218,8 @@ namespace TensileLite
      * it; config_t::is_valid rejects <= 0), when analytical hardware is missing,
      * or when M, N or batch is 0 (origami divides by the tile count). Those
      * launches use the clamped CU count. Otherwise inputs is what
-     * rocRollerStreamKGrid consumes, and the caller clamps that answer with
-     * rocRollerStreamKApplyFlagClamp.
+     * rocRollerStreamKGrid consumes. That answer is not clamped:
+     * chooseStreamKGridSize returns it unchanged.
      */
     inline RocRollerStreamKGridPlan assembleRocRollerStreamKGrid(RocRollerStreamKGridRequest const& req,
                                                                 uint32_t flagElements)

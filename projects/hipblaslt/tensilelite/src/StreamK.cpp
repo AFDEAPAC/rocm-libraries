@@ -494,10 +494,12 @@ namespace TensileLite
         if(!plan.useOrigami)
             return plan.fallbackGrid;
 
-        // The flag region holds StreamKFlagElements ints, one per workgroup.
-        // The numWGs kernarg and the partial-tile workspace use this same grid.
-        uint32_t grid = TensileLite::rocRollerStreamKGrid(plan.inputs, *(hipAMDGPU->analyticalHardware));
-        return rocRollerStreamKApplyFlagClamp(grid, StreamKFlagElements);
+        // chooseStreamKGridSize returns origami's answer with no clamp. Clamping
+        // a data-parallel grid (one workgroup per tile) down to
+        // StreamKFlagElements makes tiles/grid >= 2 and the launch then refuses
+        // a problem rocRoller runs. The synchronizer buffer is far larger than
+        // that flag-element count, so the unclamped grid fits it.
+        return TensileLite::rocRollerStreamKGrid(plan.inputs, *(hipAMDGPU->analyticalHardware));
     }
 
 
