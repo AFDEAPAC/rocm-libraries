@@ -132,13 +132,6 @@ def test_assign_custom_kernel_params_split_k_grid_is_accepted(grid):
     assert state["InternalSupportParams"]["SupportUserGSU"] is True
 
 
-@pytest.mark.parametrize("over", [
-    {"GlobalSplitU": 16},
-    {"GlobalSplitU": -1},  # lets the runtime pick a split above 1
-    # generateCustomCall judges the grid alone, so a persistent kernel with a
-    # tile-count grid has to be rejected here too rather than at launch.
-    {"GlobalSplitU": 16, "TileProcessingStrategy": "StreamK"},
-])
 def test_assign_custom_kernel_params_rocroller_streamk_rejects_gsu():
     # The kernel does not implement GlobalSplitU. A TilesXY grid already
     # raises; RocRollerStreamK must too, or the launch returns success with
@@ -159,6 +152,13 @@ def test_assign_custom_kernel_params_rocroller_streamk_pieces_must_agree():
         Solution._assignCustomKernelParameters(state)
 
 
+@pytest.mark.parametrize("over", [
+    {"GlobalSplitU": 16},
+    {"GlobalSplitU": -1},  # lets the runtime pick a split above 1
+    # generateCustomCall judges the grid alone, so a persistent kernel with a
+    # tile-count grid has to be rejected here too rather than at launch.
+    {"GlobalSplitU": 16, "TileProcessingStrategy": "StreamK"},
+])
 def test_assign_custom_kernel_params_split_k_without_gsu_grid_raises(over):
     # A split-K kernel reduces into D only once every GSU slice has arrived, so a
     # grid without a GSU term would launch one slice and leave D unwritten.
