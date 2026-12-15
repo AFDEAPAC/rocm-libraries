@@ -172,7 +172,7 @@ class SdmaPacketEmitter:
 
     # ---- ATOMIC ADD_RTN_32 builder ------------------------------------------
 
-    def emitBuildAtomicPacket(self, module, pktS, dstAddrS):
+    def emitBuildAtomicPacket(self, module, pktS, dstAddrS, addend=1):
         """Build the 8 ATOMIC ADD_RTN_32 dwords into pktS[0:8]: raise
         peer_flagPtr[p][myRank] by 1.  dstAddrS is a 2-SGPR pointer to the flag
         slot, which the caller strides by 4 because this ADD_RTN_32 writes
@@ -191,7 +191,7 @@ class SdmaPacketEmitter:
                            comment="ATOMIC DW1: addr lo"))
         module.add(SMovB32(dst=sgpr(pktS + 2), src=sgpr(dstAddrS + 1),
                            comment="ATOMIC DW2: addr hi"))
-        module.add(SMovB32(dst=sgpr(pktS + 3), src=hex(1),
+        module.add(SMovB32(dst=sgpr(pktS + 3), src=hex(addend) if isinstance(addend, int) else addend,
                            comment="ATOMIC DW3: src_data lo (addend)"))
         module.add(SMovB64(dst=sgpr(pktS + 4, 2), src=0,
                            comment="ATOMIC DW4: src_data hi (unused by ADD_RTN_32), DW5: cmp_data lo (unused)"))

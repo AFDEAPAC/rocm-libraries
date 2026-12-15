@@ -811,8 +811,10 @@ class ProblemPredicate(Properties.Predicate):
                 else SDMA_COPY_FIELD_BITS_GFX9
             rv += [cls('GemmA2AShape', value=[state['MacroTile0'], *fieldBits])]
         elif fusedA2A == 'GemmRS':
+            fieldBits = SDMA_COPY_FIELD_BITS_GFX1250 if tuple(state['ISA'][:2]) == (12, 5) \
+                else SDMA_COPY_FIELD_BITS_GFX9
             rv += [cls('GemmRSShape', value=[state['MacroTile0'], state['MacroTile1'],
-                                             *state.get('ClusterDim', [1, 1]), *SDMA_COPY_FIELD_BITS_GFX1250])]
+                                             *state.get('ClusterDim', [1, 1]), *fieldBits])]
 
         # A rocRoller custom kernel is a pre-assembled object captured at one tile.
         # It carries no generated edge handling in M and no partial-k-tile drain, so

@@ -3166,8 +3166,8 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason,
                "FusedA2A=%s requires a gfx94x/gfx95x/gfx1250 ISA" % fusedA2A)
         return
-      if fusedA2A == "GemmRS" and isa[:2] != (12, 5):
-        reject(state, printRejectionReason, "FusedA2A=GemmRS requires a gfx1250 ISA")
+      if fusedA2A == "GemmRS" and isa[:2] not in ((9, 5), (12, 5)):
+        reject(state, printRejectionReason, "FusedA2A=GemmRS requires a gfx950 or gfx1250 ISA")
         return
       if isPersistent(state):
         reject(state, printRejectionReason,

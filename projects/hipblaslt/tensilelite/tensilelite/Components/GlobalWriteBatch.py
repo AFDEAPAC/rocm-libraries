@@ -287,21 +287,27 @@ def fusedRSSlotBytes(module, dst, x, name):
                      comment="fused-RS: %s * segN * M (lo)" % name))
   module.add(SLShiftLeftB64(dst=sgpr(dst, 2), src=sgpr(dst, 2), shiftHex=1, comment="fused-RS: in bytes"))
 
-def fusedRSOtherSourcesExec(module, tmp, rankW):
-  """EXEC = ((1 << W) - 1) & ~(1 << myRank), one lane per other source; rankW = (FusedMyRank, FusedW)."""
+def fusedRSOtherSourcesExec(module, tmp, rankW, wave64=False):
+  """EXEC = ((1 << W) - 1) & ~(1 << myRank), one lane per other source; rankW = (FusedMyRank, FusedW).
+  wave64: tmp must be a 2-aligned pair; W <= 31 keeps the mask in its low dword."""
   module.add(SBfmB32(dst=sgpr(tmp), src0=sgpr(rankW + 1), src1=0, comment="fused-RS: (1 << W) - 1"))
   module.add(SBfmB32(dst=sgpr(tmp + 1), src0=1, src1=sgpr(rankW), comment="fused-RS: 1 << myRank"))
   module.add(SAndN2B32(dst=sgpr(tmp), src0=sgpr(tmp), src1=sgpr(tmp + 1),
                        comment="fused-RS: one lane per other source"))
-  module.add(SMovB32(dst=EXEC(), src=sgpr(tmp), comment="fused-RS: EXEC = other sources"))
+  if wave64:
+    module.add(SMovB32(dst=sgpr(tmp + 1), src=0, comment="fused-RS: lanes 32-63 off"))
+    module.add(SMovB64(dst=EXEC(), src=sgpr(tmp, 2), comment="fused-RS: EXEC = other sources"))
+  else:
+    module.add(SMovB32(dst=EXEC(), src=sgpr(tmp), comment="fused-RS: EXEC = other sources"))
 
-def fusedRSFlagPoll(module, flagBase, vOff, vVal, comment, want):
+def fusedRSFlagPoll(module, flagBase, vOff, vVal, comment, want, gfx1250=True):
   """One system-scope read of flag[lane] of the flag block at flagBase; VCC = the lanes whose flag lacks a bit
   of the SGPR `want`."""
+  from .SdmaRingEmitter import SdmaRingEmitter
   module.add(VLShiftLeftB32(dst=vgpr(vOff), shiftHex=2, src=vgpr("Serial"),
                             comment="fused-RS: lane j -> flag slot j"))
   module.add(GlobalLoadB32(dst=vgpr(vVal), vaddr=vgpr(vOff), saddr=sgpr(flagBase, 2),
-                           modifier=GLOBALModifiers(offset=0, scope=CacheScope.SCOPE_SYS), comment=comment))
+                           modifier=SdmaRingEmitter.sysModifier(gfx1250, isStore=False), comment=comment))
   module.add(SWaitCnt(vlcnt=0, comment="fused-RS: wait flag poll"))
   module.add(VAndB32(dst=vgpr(vVal), src0=sgpr(want), src1=vgpr(vVal), comment="fused-RS: flag[lane] & band bit"))
   module.add(VCmpNeU32(VCC(), sgpr(want), vgpr(vVal), comment="fused-RS: band bit missing?"))
@@ -329,7 +335,8 @@ def emitFusedRSRecvWait(module, kw):
   to system scope and reads the flags again, and every wave passes a barrier. Returns the SGPR pairs
   (FusedMyRank, FusedW) and FusedRSRecvDelta."""
   from .Signature import fusedA2AKernArgLayout
-  assert kw.states.kernel["WavefrontSize"] == 32, "FusedA2A=GemmRS RECV wait builds a wave32 EXEC mask"
+  wave64 = kw.states.kernel["WavefrontSize"] == 64
+  gfx1250 = kw.states.version[:2] == (12, 5)
   layout = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   endLabel = Label(kw.labels.getNameInc("fusedRS_recv_wait_end"), "")
@@ -362,24 +369,26 @@ def emitFusedRSRecvWait(module, kw):
   module.add(VReadfirstlaneB32(dst=sgpr(tmp), src=vgpr("Serial"), comment="fused-RS: wave 0 polls"))
   module.add(SCmpEQU32(src0=sgpr(tmp), src1=0, comment="fused-RS: wave 0?"))
   module.add(SCBranchSCC0(labelName=syncLabel.getLabelName(), comment="fused-RS: other waves -> barrier"))
-  fusedRSOtherSourcesExec(module, tmp, rankW)
+  fusedRSOtherSourcesExec(module, tmp, rankW, wave64)
   want = tmp
   fusedRSBandBit(module, want, fusedRSBand(module, tmp + 1, kw.states.kernel["ClusterDim"][1]), rankW)
   vOff = kw.vgprPool.checkOut(1, tag="fusedRS_recvPollOff")
   vVal = kw.vgprPool.checkOut(1, tag="fusedRS_recvPollVal")
   module.add(pollLabel)
-  fusedRSFlagPoll(module, flagBase, vOff, vVal, "fused-RS RECV: poll flag[lane]", want)
+  fusedRSFlagPoll(module, flagBase, vOff, vVal, "fused-RS RECV: poll flag[lane]", want, gfx1250)
   module.add(SCBranchVCCZ(labelName=arrivedLabel.getLabelName(), comment="fused-RS: every source arrived"))
   module.add(SSleep(simm16=FUSED_RS_POLL_SLEEP, comment="fused-RS: back off between polls"))
   module.add(SBranch(labelName=pollLabel.getLabelName(), comment="fused-RS: poll again"))
   module.add(arrivedLabel)
-  module.add(GlobalInv(scope=CacheScope.SCOPE_SYS, comment="fused-RS RECV: acquire the receive slots"))
-  # The reload's wait also retires the global_inv.
-  fusedRSFlagPoll(module, flagBase, vOff, vVal, "fused-RS RECV: reload flag[lane] after global_inv", want)
-  module.add(SCBranchVCCNZ(labelName=pollLabel.getLabelName(), comment="fused-RS: a source is still sending"))
+  if gfx1250:
+    module.add(GlobalInv(scope=CacheScope.SCOPE_SYS, comment="fused-RS RECV: acquire the receive slots"))
+    # The reload's wait also retires the global_inv.
+    fusedRSFlagPoll(module, flagBase, vOff, vVal, "fused-RS RECV: reload flag[lane] after global_inv", want)
+    module.add(SCBranchVCCNZ(labelName=pollLabel.getLabelName(), comment="fused-RS: a source is still sending"))
+  # gfx950 has no global_inv; the RECV pass reads the slots with sc0 sc1 instead (_emitFusedRSRecvAdd).
   kw.vgprPool.checkIn(vVal)
   kw.vgprPool.checkIn(vOff)
-  module.add(SMovB32(dst=EXEC(), src=-1, comment="fused-RS: full exec"))
+  module.add((SMovB64 if wave64 else SMovB32)(dst=EXEC(), src=-1, comment="fused-RS: full exec"))
   module.add(syncLabel)
   module.add(SBarrier(comment="fused-RS SDMA handshake sync: receive slots arrived"))
   module.add(endLabel)
@@ -3691,7 +3700,7 @@ class GlobalWriteBatchWriter:
                          pendSgpr, offSgpr)
     if bandAtomic:
       self._emitFusedRSBandAtomic(module, pkt, ring, pktBlock, dstRankSgpr, myRankSgpr, flagBaseSgpr, tmpSgpr,
-                                  bandSgpr, pendSgpr)
+                                  bandSgpr, pendSgpr, offSgpr)
     ring.emitSubmitPacket(module, kw, "FusedPeerGroupPtr", "FusedCounterPtr", cursorOffSgpr,
                           curSgpr, pendSgpr)
 
@@ -3806,16 +3815,22 @@ class GlobalWriteBatchWriter:
     kw.sgprPool.checkIn(selfBaseSgpr)
 
   def _emitFusedRSBandAtomic(self, module, pkt, ring, pktBlock, ownerSgpr, myRankSgpr, flagBaseSgpr, tmpSgpr,
-                             bandSgpr, pendSgpr):
+                             bandSgpr, pendSgpr, offSgpr):
     """Place, behind the band's COPY in its reservation, the ATOMIC adding the band's bit
-    (fusedRSBandBit) to peer_flagPtr[owner][myRank]. Lane 1 builds and places it (emitPlacePacket, BLOCK REUSE).
+    (fusedRSBandBit) to peer_flagPtr[owner][myRank]. gfx1250: lane 1 builds and places it; gfx9: the
+    SGPR block is rebuilt and placed with no further padding (emitPlacePacket, BLOCK REUSE).
     tmpSgpr: 2 scratch SGPRs."""
     from .SdmaPacketEmitter import ATOMIC_PACKET_DWORDS
     kw = self.parentWriter
-    assert pkt.gfx1250, "FusedA2A=GemmRS places packets from VGPR lanes"
     flagAddrSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedRS_bandFlagAddr", preventOverflow=False)
     self._fusedA2AComputeFlagAddr(module, flagBaseSgpr, myRankSgpr, flagAddrSgpr, tmpSgpr)
     fusedRSBandBit(module, tmpSgpr + 1, bandSgpr, ownerSgpr)
+    if not pkt.gfx1250:
+      module.add(SMovB32(dst=sgpr(offSgpr), src=0, comment="band ATOMIC follows the COPY: no further padding"))
+      self._emitFusedA2ABuildAtomic(module, pkt, pktBlock, flagAddrSgpr, sgpr(tmpSgpr + 1))
+      ring.emitPlacePacket(module, kw, "FusedPeerGroupPtr", pktBlock, ATOMIC_PACKET_DWORDS, pendSgpr, offSgpr)
+      kw.sgprPool.checkIn(flagAddrSgpr)
+      return
     module.add(self.getEdgeMovInstType()(EXEC(), 2, "fused-RS: the band ATOMIC lane"))
     self._emitFusedA2ABuildAtomic(module, pkt, pktBlock, flagAddrSgpr, sgpr(tmpSgpr + 1))
     ring.emitPlacePacket(module, kw, "FusedPeerGroupPtr", pktBlock, ATOMIC_PACKET_DWORDS, pendSgpr, None)
@@ -3827,8 +3842,7 @@ class GlobalWriteBatchWriter:
     """The ATOMIC packet adding `addend` to the 2-SGPR target, into pktBlock: SGPRs, or on
     gfx1250 the VGPRs of the active lanes."""
     if not pkt.gfx1250:
-      assert addend == 1, addend
-      pkt.emitBuildAtomicPacket(module, pktBlock, dstAddrSgpr)
+      pkt.emitBuildAtomicPacket(module, pktBlock, dstAddrSgpr, addend)
       return
     from .SdmaPacketEmitter import SIGNAL_DW_ADDR
     pkt.emitBuildAtomicPacketUniformV(module, pktBlock, addend)
@@ -4427,6 +4441,7 @@ class GlobalWriteBatchWriter:
     receive slot src into elementDataRecv and add them, as FP32, to the batch's values. The slot is read
     through SrdD + FusedRSRecvDelta + src*segN*M*2 with D's address VGPRs, offsets and row steps."""
     kw = self.parentWriter
+    gfx1250 = kw.states.version[:2] == (12, 5)
     rankW, delta = kw.states.fusedRSRecvSgprs
     nElements = len(self.batchElements)
     bps = int(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.gwvw)
@@ -4451,9 +4466,11 @@ class GlobalWriteBatchWriter:
       addrCalc = self.ss.elementAddr[elementIdx]
       if self.ss.optSrdIncForRow and addrCalc.rowInc:
         module.add(addrCalc.incrementToNextRow(self.kernel, "D", self.ss, self.tmpS01, dst=srdSgpr))
+      # gfx950: sc0 sc1 so a stale line in this XCD's L2 cannot shadow what the SDMA engine wrote to HBM.
       module.add(kw.chooseGlobalRead(True, bps, self.ss.elementDataRecv[elementIdx],
                                      vgpr(addrCalc.addrDVgpr), sgpr(srdSgpr, 4), soffset=0,
-                                     offset=addrCalc.globalOffset, comment="fused-RS RECV: load slot src"))
+                                     offset=addrCalc.globalOffset, glc=not gfx1250, slc=not gfx1250,
+                                     comment="fused-RS RECV: load slot src"))
     for elementIdx in range(nElements):
       module.add(SWaitCnt(vlcnt=nElements - 1 - elementIdx, comment="fused-RS: element %u of slot src" % elementIdx))
       for vi in range(self.gwvw):
@@ -4595,7 +4612,6 @@ class GlobalWriteBatchWriter:
     from .Signature import FUSED_A2A_CURSOR_BYTES, fusedA2AKernArgLayout
     from .SdmaRingEmitter import SdmaRingEmitter
     kw = self.parentWriter
-    assert self.wavelen == 32, "FusedA2A=GemmRS DRAIN builds a wave32 EXEC mask"
     layout = fusedA2AKernArgLayout()
     fusedBase = kw.states.fusedA2AKernArgBase
     skipLabel = Label(kw.labels.getNameInc("fusedRS_drain_skip"), "")
@@ -4614,9 +4630,9 @@ class GlobalWriteBatchWriter:
     module.add(SCBranchSCC1(labelName=skipLabel.getLabelName(), comment="fused-RS: W == 1 -> nothing to drain"))
 
     flagBaseSgpr = kw.sgprPool.checkOutAligned(4, 4, tag="fusedRS_drainFlagBase", preventOverflow=False)
-    tmpSgpr = kw.sgprPool.checkOut(2, tag="fusedRS_drainTmp", preventOverflow=False)
+    tmpSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedRS_drainTmp", preventOverflow=False)
     fusedA2ALoadFlagBaseByRank(module, self.parentWriter, flagBaseSgpr, rankWSgpr, tmpSgpr)
-    fusedRSOtherSourcesExec(module, tmpSgpr, rankWSgpr)
+    fusedRSOtherSourcesExec(module, tmpSgpr, rankWSgpr, self.wavelen == 64)
     want = tmpSgpr
     module.add(SSubU32(dst=sgpr(want), src0=32, src1=sgpr("FusedTokenTiles"), comment="fused-RS: 32 - segBands"))
     module.add(SLShiftRightB32(dst=sgpr(want), shiftHex=sgpr(want), src=-1,
