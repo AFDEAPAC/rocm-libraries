@@ -810,7 +810,7 @@ class ProblemPredicate(Properties.Predicate):
             fieldBits = SDMA_COPY_FIELD_BITS_GFX1250 if tuple(state['ISA'][:2]) == (12, 5) \
                 else SDMA_COPY_FIELD_BITS_GFX9
             rv += [cls('GemmA2AShape', value=[state['MacroTile0'], *fieldBits])]
-        elif fusedA2A in ('GemmRS', 'GemmAR', 'GemmAG'):
+        elif fusedA2A in ('GemmRS', 'GemmAR', 'GemmAG', 'GemmBcast'):
             fieldBits = SDMA_COPY_FIELD_BITS_GFX1250 if tuple(state['ISA'][:2]) == (12, 5) \
                 else SDMA_COPY_FIELD_BITS_GFX9
             rv += [cls('GemmRSShape', value=[state['MacroTile0'], state['MacroTile1'],

@@ -3169,7 +3169,7 @@ class Solution(collections.abc.Mapping):
       if fusedA2A in FUSED_RS_FAMILY and isa[:2] not in ((9, 5), (12, 5)):
         reject(state, printRejectionReason, "FusedA2A=%s requires a gfx950 or gfx1250 ISA" % fusedA2A)
         return
-      if fusedA2A in ("GemmAR", "GemmAG") and isa[:2] != (9, 5):
+      if fusedA2A in ("GemmAR", "GemmAG", "GemmBcast") and isa[:2] != (9, 5):
         # The all-gather stage builds gfx9 SGPR SDMA packets only.
         reject(state, printRejectionReason, "FusedA2A=%s requires a gfx950 ISA" % fusedA2A)
         return

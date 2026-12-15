@@ -18,6 +18,7 @@ namespace TensileLite
         GemmRS,
         GemmAR,
         GemmAG,
+        GemmBcast,
         Count
     };
 
@@ -37,17 +38,21 @@ namespace TensileLite
             return "GemmAR";
         case FusedA2A::GemmAG:
             return "GemmAG";
+        case FusedA2A::GemmBcast:
+            return "GemmBcast";
         default:
             return "Invalid";
         }
     }
 
-    // GemmRS, GemmAR and GemmAG share GemmRS's band tiling, work-group order, counters and SDMA
-    // band pushes. GemmAR is GemmRS followed by an all-gather of the reduced segments into every
-    // rank's receive buffer; GemmAG is a plain GEMM of each rank's N columns all-gathered the same way.
+    // GemmRS, GemmAR, GemmAG and GemmBcast share GemmRS's band tiling, work-group order, counters
+    // and SDMA band pushes. GemmAR is GemmRS followed by an all-gather of the reduced segments into
+    // every rank's receive buffer; GemmAG is a plain GEMM of each rank's N columns all-gathered the
+    // same way; GemmBcast copies rank 0's D into every rank's receive buffer.
     inline bool isFusedRSFamily(FusedA2A mode)
     {
-        return mode == FusedA2A::GemmRS || mode == FusedA2A::GemmAR || mode == FusedA2A::GemmAG;
+        return mode == FusedA2A::GemmRS || mode == FusedA2A::GemmAR || mode == FusedA2A::GemmAG
+               || mode == FusedA2A::GemmBcast;
     }
 
     // The modes whose kernels reduce-scatter (receive and add the peers' partials).
@@ -72,6 +77,6 @@ namespace TensileLite
                 return stream;
             }
         throw std::invalid_argument("FusedA2A '" + name
-                                    + "' is not one of Disabled, GemmA2A, A2AGemm, GemmRS, GemmAR, GemmAG");
+                                    + "' is not one of Disabled, GemmA2A, A2AGemm, GemmRS, GemmAR, GemmAG, GemmBcast");
     }
 } // namespace TensileLite

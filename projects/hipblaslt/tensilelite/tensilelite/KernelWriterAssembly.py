@@ -5065,7 +5065,7 @@ class KernelWriterAssembly(KernelWriter):
     sgprWGM = "WGM"
     if kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR"):
       module.add(FusedRSWgRemap(self, kernel))
-    elif kernel["ProblemType"]["FusedA2A"] == "GemmAG":
+    elif kernel["ProblemType"]["FusedA2A"] in ("GemmAG", "GemmBcast"):
       module.add(FusedAGWgRemap(self, kernel))
     elif len(kernel["SpaceFillingAlgo"]):
       module.addComment0("Start of Generic WGM algo")
@@ -5082,7 +5082,7 @@ class KernelWriterAssembly(KernelWriter):
     # (clusterPadEarlyExit).
     if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
       module.add(FusedA2AWgRemap(self, kernel))
-    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR", "GemmAG"):
+    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR", "GemmAG", "GemmBcast"):
       module.add(SMulI32(dst=sgpr("FusedTotalWGs"), src0=sgpr("NumWorkGroups0"),
                          src1=sgpr("NumWorkGroups1"),
                          comment="FusedTotalWGs = NumWorkGroups0 * NumWorkGroups1 (counter3 election target)"))
@@ -23981,7 +23981,7 @@ class KernelWriterAssembly(KernelWriter):
             biasLocalBarrierInit = True
           return m
 
-        if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR", "GemmAG"):
+        if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR", "GemmAG", "GemmBcast"):
           # Hoist the PUSH/local dispatch gate out of the per-store body: emit ONE
           # runtime gate, then the whole store body twice -- once with only the PUSH
           # version (mode "PUSH"), once with only the local version (mode "LOCAL").
@@ -23989,8 +23989,8 @@ class KernelWriterAssembly(KernelWriter):
           # biasLocalBarrierInit to the batch-loop start so the LOCAL pass regenerates
           # identical addresses/waitcnts from the same starting state.
           # GemmRS, GemmAR, GemmAG: the gate reads FusedRSDst and the second pass is "RECV"
-          # (GemmAG has no PUSH units, so every work-group takes RECV).
-          gemmRS = kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR", "GemmAG")
+          # (GemmAG and GemmBcast have no PUSH units, so every work-group takes RECV).
+          gemmRS = kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR", "GemmAG", "GemmBcast")
           if gemmRS:
             localLabel = Label(self.labels.getNameInc("fusedRS_hoist_recv"), "")
             afterLabel = Label(self.labels.getNameInc("fusedRS_hoist_after"), "")

@@ -1761,7 +1761,8 @@ def FusedRSWgRemap(writer, kernel):
     return module
 
 def FusedAGWgRemap(writer, kernel):
-    """FusedA2A=GemmAG: every tile is this rank's own (its N is the rank's own columns), so the grid
+    """FusedA2A=GemmAG and GemmBcast: every tile is this rank's own (GemmAG's N is the rank's own
+    columns, GemmBcast's the whole D), so the grid
     keeps its default order and FusedRSDst = -1. Latches FusedCounterPtr, FusedTokenTiles = bands =
     NumWorkGroups1 and FusedNShard = segN = NumWorkGroups1 * MT1 (= N, a whole number of bands)."""
     assert not clusterEnabled(kernel["ClusterDim"]), "FusedA2A=GemmAG has no cluster remap"
