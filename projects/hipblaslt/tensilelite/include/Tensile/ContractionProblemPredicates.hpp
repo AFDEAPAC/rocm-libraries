@@ -3636,7 +3636,9 @@ namespace TensileLite
                 {
                     if(!isFusedRSFamily(problem.fusedA2A()))
                         return true;
-                    const int64_t world = problem.world();
+                    // GemmAG's N is this rank's own segment; the others split N into W segments.
+                    const int64_t world
+                        = problem.fusedA2A() == FusedA2A::GemmAG ? 1 : problem.world();
                     const int64_t mt0 = value[0], mt1 = value[1], cs = value[2], ck = value[3];
                     if(world <= 0 || mt0 <= 0 || mt1 <= 0 || cs <= 0 || ck <= 0)
                         return false;

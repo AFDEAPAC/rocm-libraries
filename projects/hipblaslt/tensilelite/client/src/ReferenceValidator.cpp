@@ -586,6 +586,26 @@ namespace TensileLite
             const size_t dMStride = dDesc.strides()[problem.freeIndices()[0].d];
             const size_t dNStride = dDesc.strides()[problem.freeIndices()[1].d];
 
+            if(problem.fusedA2A() == FusedA2A::GemmAG)
+            {
+                // Every rank's slot src holds rank src's golden D, [token, feature]: M x (W*N).
+                const size_t M = problem.freeSizeA(0);
+                m_referenceRecvs.assign(W, std::vector<uint8_t>(W * N * M * elem));
+                for(size_t src = 0; src < W; src++)
+                {
+                    auto const* goldenD = static_cast<uint8_t const*>(
+                        dynamic_cast<ContractionInputs const&>(*m_referenceInputs[src]).d);
+                    for(size_t dst = 0; dst < W; dst++)
+                        for(size_t t = 0; t < N; t++)
+                            for(size_t f = 0; f < M; f++)
+                                std::memcpy(
+                                    m_referenceRecvs[dst].data() + ((src * N + t) * M + f) * elem,
+                                    goldenD + (f * dMStride + t * dNStride) * elem,
+                                    elem);
+                }
+                return;
+            }
+
             if(isFusedRSReduce(problem.fusedA2A()))
             {
                 // Slot src of rank dst holds rank src's golden D over dst's token segment, [token,

@@ -259,7 +259,7 @@ namespace TensileLite
         {
             if(slots < 2 && needsTwoSlots(problem, warmups + profilerRuns, syncs, enqueues))
                 throw std::runtime_error(
-                    concatenate("[fused-a2a] GemmRS/GemmAR need 2 rotating buffers when launches run "
+                    concatenate("[fused-a2a] GemmRS/GemmAR/GemmAG need 2 rotating buffers when launches run "
                                 "back to back (",
                                 warmups,
                                 " warmups, ",
@@ -357,11 +357,12 @@ namespace TensileLite
             auto const&  recv      = m_gemm->tensors()[ContractionProblemGemm::TENSOR::A2A_BUF];
             size_t const slotBytes = recv.strides()[2] * static_cast<size_t>(recv.elementBytes());
             // GemmRS: the other sources' partials. GemmAR: those, and the whole all-reduced D
-            // (slots W..2W-1).
+            // (slots W..2W-1). GemmAG: every slot, this rank's own included (loopback queue).
             size_t const world = m_gemm->world();
             size_t const slots = recv.sizes()[2];
+            bool const   gemmAG = m_gemm->fusedA2A() == FusedA2A::GemmAG;
             for(size_t s = 0; s < slots; s++)
-                if(s != d || s >= world)
+                if(s != d || gemmAG || s >= world)
                     HIP_CHECK_EXC(hipMemsetAsync(static_cast<char*>(inputs.a2aBuf) + s * slotBytes,
                                                  0xFF,
                                                  slotBytes,

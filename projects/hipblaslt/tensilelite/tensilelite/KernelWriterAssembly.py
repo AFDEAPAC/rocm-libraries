@@ -123,7 +123,7 @@ from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_r
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
 from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList, tmpGprStart
 from .Components.WorkGroupMappingAlgos import DefaultWGM, wgmXCC, SpaceFillingCurveWalk, \
-  FusedA2AWgRemap, FusedRSWgRemap, clusterRemapEnabled
+  FusedA2AWgRemap, FusedRSWgRemap, FusedAGWgRemap, clusterRemapEnabled
 
 from .KernelWriter import KernelWriter, ABMatrixInfo
 from .SolutionStructs.Naming import getKernelFileBase
@@ -5065,6 +5065,8 @@ class KernelWriterAssembly(KernelWriter):
     sgprWGM = "WGM"
     if kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR"):
       module.add(FusedRSWgRemap(self, kernel))
+    elif kernel["ProblemType"]["FusedA2A"] == "GemmAG":
+      module.add(FusedAGWgRemap(self, kernel))
     elif len(kernel["SpaceFillingAlgo"]):
       module.addComment0("Start of Generic WGM algo")
       self.states.WGMTransformLevels = len(kernel["SpaceFillingAlgo"])
@@ -5080,7 +5082,7 @@ class KernelWriterAssembly(KernelWriter):
     # (clusterPadEarlyExit).
     if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
       module.add(FusedA2AWgRemap(self, kernel))
-    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR"):
+    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR", "GemmAG"):
       module.add(SMulI32(dst=sgpr("FusedTotalWGs"), src0=sgpr("NumWorkGroups0"),
                          src1=sgpr("NumWorkGroups1"),
                          comment="FusedTotalWGs = NumWorkGroups0 * NumWorkGroups1 (counter3 election target)"))
@@ -23979,15 +23981,16 @@ class KernelWriterAssembly(KernelWriter):
             biasLocalBarrierInit = True
           return m
 
-        if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR"):
+        if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR", "GemmAG"):
           # Hoist the PUSH/local dispatch gate out of the per-store body: emit ONE
           # runtime gate, then the whole store body twice -- once with only the PUSH
           # version (mode "PUSH"), once with only the local version (mode "LOCAL").
           # Between the two passes, roll back the codegen-time StoreState (ss) and
           # biasLocalBarrierInit to the batch-loop start so the LOCAL pass regenerates
           # identical addresses/waitcnts from the same starting state.
-          # GemmRS, GemmAR: the gate reads FusedRSDst and the second pass is "RECV".
-          gemmRS = kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR")
+          # GemmRS, GemmAR, GemmAG: the gate reads FusedRSDst and the second pass is "RECV"
+          # (GemmAG has no PUSH units, so every work-group takes RECV).
+          gemmRS = kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR", "GemmAG")
           if gemmRS:
             localLabel = Label(self.labels.getNameInc("fusedRS_hoist_recv"), "")
             afterLabel = Label(self.labels.getNameInc("fusedRS_hoist_after"), "")

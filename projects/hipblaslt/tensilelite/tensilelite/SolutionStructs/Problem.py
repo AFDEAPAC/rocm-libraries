@@ -290,7 +290,8 @@ class ExactDict(Problem):
           raise RuntimeError("a2aExtent=%d must equal M=%d" % (self.a2aExtent, self.sizes[0]))
         if self.sizes[1] < 1:
           raise RuntimeError("N=%d must be positive" % self.sizes[1])
-        if self.sizes[1] % self.world != 0:
+        # GemmAG's N is the rank's own columns; GemmRS and GemmAR split N into world segments.
+        if mode != "GemmAG" and self.sizes[1] % self.world != 0:
           raise RuntimeError("N=%d is not a multiple of world=%d" % (self.sizes[1], self.world))
       else:
         if self.a2aExtent is None:
@@ -574,6 +575,7 @@ _defaultProblemType = {
     # A2AGemm: B's K shards are gathered from the peers into a2aBuf one shard at a time.
     # GemmRS: the epilogue PUSHes the peers' N segments and adds the W-1 received partial D's to its own.
     # GemmAR: GemmRS, then each reduced segment is PUSHed to every rank's a2aBuf (out-of-place all-reduce).
+    # GemmAG: each rank's D (its own N columns) is PUSHed to every rank's a2aBuf (all-gather).
     "FusedA2A": "Disabled",
     # For kernels putting arguments in workspaces instead of kernel arguments, they can choose to support user arguments input instead.
     "SupportUserArgs": True,
@@ -595,9 +597,9 @@ _defaultProblemType = {
     "DataTypeMXSB": "E8",
 }
 
-FUSED_A2A_MODES = ("Disabled", "GemmA2A", "A2AGemm", "GemmRS", "GemmAR")
+FUSED_A2A_MODES = ("Disabled", "GemmA2A", "A2AGemm", "GemmRS", "GemmAR", "GemmAG")
 # Modes built on GemmRS's band tiling, work-group order, counters and SDMA band pushes.
-FUSED_RS_FAMILY = ("GemmRS", "GemmAR")
+FUSED_RS_FAMILY = ("GemmRS", "GemmAR", "GemmAG")
 # The modes that receive and add the peers' partials.
 FUSED_RS_REDUCE = ("GemmRS", "GemmAR")
 
