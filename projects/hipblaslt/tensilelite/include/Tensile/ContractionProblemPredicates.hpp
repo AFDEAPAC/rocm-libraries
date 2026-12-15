@@ -3634,7 +3634,7 @@ namespace TensileLite
 
                 bool fits(ContractionProblemGemm const& problem) const
                 {
-                    if(problem.fusedA2A() != FusedA2A::GemmRS)
+                    if(!isFusedRSFamily(problem.fusedA2A()))
                         return true;
                     const int64_t world = problem.world();
                     const int64_t mt0 = value[0], mt1 = value[1], cs = value[2], ck = value[3];
@@ -3668,7 +3668,7 @@ namespace TensileLite
                 {
                     bool               rv = fits(problem);
                     std::ostringstream details;
-                    if(problem.fusedA2A() == FusedA2A::GemmRS)
+                    if(isFusedRSFamily(problem.fusedA2A()))
                     {
                         const auto& d = problem.d();
                         details << "world=" << problem.world() << " dBytes=" << d.elementBytes()

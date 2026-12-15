@@ -81,6 +81,14 @@ namespace TensileLite
                 else
                     std::memcpy(hostD.data(), result.d, hostD.size());
                 write("D", hostD.data(), hostD.size());
+                auto const& r = tensors[ContractionProblemGemm::TENSOR::A2A_BUF];
+                bool const  dumpR = isFusedRSFamily(problem.fusedA2A()) && result.a2aBuf != nullptr;
+                if(dumpR)
+                {
+                    std::vector<char> hostR(r.totalAllocatedBytes());
+                    HIP_CHECK_EXC(hipMemcpy(hostR.data(), result.a2aBuf, hostR.size(), hipMemcpyDeviceToHost));
+                    write("R", hostR.data(), hostR.size());
+                }
                 std::ofstream meta(prefix + "meta.txt");
                 auto describe = [&](char const* name, TensorDescriptor const& t) {
                     meta << name << " bytes " << t.totalAllocatedBytes() << " sizes";
@@ -94,6 +102,8 @@ namespace TensileLite
                 describe("A", a);
                 describe("B", b);
                 describe("D", d);
+                if(dumpR)
+                    describe("R", r);
                 meta << "world " << problem.world() << "\nfusedA2A " << problem.fusedA2A()
                      << "\n";
             }
@@ -232,17 +242,17 @@ namespace TensileLite
                         SolveCPU(deviceProblem(d), m_referenceInputs[d].get(), m_elementsToValidate);
                 }
 
+                // GemmAR's receive reference holds the reduced segments, so the reductions come first.
                 if(auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(problem);
-                   gemm != nullptr
-                   && (gemm->fusedA2A() == FusedA2A::GemmA2A
-                       || gemm->fusedA2A() == FusedA2A::GemmRS))
-                    referenceRecvs(*gemm);
-                if(auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(problem);
-                   gemm != nullptr && gemm->fusedA2A() == FusedA2A::GemmRS)
+                   gemm != nullptr && isFusedRSReduce(gemm->fusedA2A()))
                 {
                     ScopedTimer timer("cpu_reference_gemm_rs");
                     gemmRSReferences(*gemm);
                 }
+                if(auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(problem);
+                   gemm != nullptr
+                   && (gemm->fusedA2A() == FusedA2A::GemmA2A || isFusedRSFamily(gemm->fusedA2A())))
+                    referenceRecvs(*gemm);
 
                 // The references now match the inputs as of these epochs.
                 m_referenceInputEpoch.clear();
@@ -411,7 +421,7 @@ namespace TensileLite
                         reference.emplace(dynamic_cast<ContractionInputs const&>(*m_referenceInputs[card]));
                         result.emplace(dynamic_cast<ContractionInputs const&>(*inputs));
                     }
-                    bool const gemmRS = problem->fusedA2A() == FusedA2A::GemmRS;
+                    bool const gemmRS = isFusedRSReduce(problem->fusedA2A());
                     if(gemmRS)
                         reference->d = m_gemmRSReduced.at(card).data();
                     rv = validate(*problem, *reference, *result);
@@ -520,7 +530,7 @@ namespace TensileLite
                         auto const& problem
                             = dynamic_cast<ContractionProblemGemm const&>(*m_problem);
                         void const* ref = m_fusedA2A == FusedA2A::GemmA2A
-                                                  || m_fusedA2A == FusedA2A::GemmRS
+                                                  || isFusedRSFamily(m_fusedA2A)
                                               ? m_referenceRecvs[d].data()
                                           : problem.a2aStagingKeep() ? m_a2aGemmB[d].data()
                                                                      : nullptr;
@@ -576,13 +586,15 @@ namespace TensileLite
             const size_t dMStride = dDesc.strides()[problem.freeIndices()[0].d];
             const size_t dNStride = dDesc.strides()[problem.freeIndices()[1].d];
 
-            if(problem.fusedA2A() == FusedA2A::GemmRS)
+            if(isFusedRSReduce(problem.fusedA2A()))
             {
                 // Slot src of rank dst holds rank src's golden D over dst's token segment, [token,
-                // feature]; slot dst stays zero.
-                const size_t M = problem.freeSizeA(0);
-                const size_t S = N / W;
-                m_referenceRecvs.assign(W, std::vector<uint8_t>(W * S * M * elem));
+                // feature]; slot dst stays zero. GemmAR: slots W + s hold segment s of the reduced
+                // D (owner s's m_gemmRSReduced), so slots W..2W-1 are the all-reduced D, M x N.
+                const bool   gemmAR = problem.fusedA2A() == FusedA2A::GemmAR;
+                const size_t M      = problem.freeSizeA(0);
+                const size_t S      = N / W;
+                m_referenceRecvs.assign(W, std::vector<uint8_t>((gemmAR ? 2 : 1) * W * S * M * elem));
                 for(size_t src = 0; src < W; src++)
                 {
                     auto const* goldenD = static_cast<uint8_t const*>(
@@ -594,6 +606,17 @@ namespace TensileLite
                                     m_referenceRecvs[dst].data() + ((src * S + t) * M + f) * elem,
                                     goldenD + (f * dMStride + (dst * S + t) * dNStride) * elem,
                                     elem);
+                }
+                for(size_t s = 0; gemmAR && s < W; s++)
+                {
+                    auto const* reduced = m_gemmRSReduced.at(s).data();
+                    for(size_t dst = 0; dst < W; dst++)
+                        for(size_t t = 0; t < S; t++)
+                            for(size_t f = 0; f < M; f++)
+                                std::memcpy(m_referenceRecvs[dst].data()
+                                                + (((W + s) * S + t) * M + f) * elem,
+                                            reduced + (f * dMStride + (s * S + t) * dNStride) * elem,
+                                            elem);
                 }
                 return;
             }

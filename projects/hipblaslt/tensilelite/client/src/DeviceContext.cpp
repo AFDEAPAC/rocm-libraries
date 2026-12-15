@@ -97,7 +97,7 @@ namespace TensileLite
                                size_t                    enqueues)
             {
                 auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(&problem);
-                if(gemm == nullptr || gemm->fusedA2A() != FusedA2A::GemmRS || gemm->world() < 2)
+                if(gemm == nullptr || !isFusedRSFamily(gemm->fusedA2A()) || gemm->world() < 2)
                     return false;
                 return warmups >= 2 || (syncs >= 1 && enqueues >= 2)
                        || (warmups >= 1 && syncs >= 1 && enqueues >= 1);
@@ -259,7 +259,7 @@ namespace TensileLite
         {
             if(slots < 2 && needsTwoSlots(problem, warmups + profilerRuns, syncs, enqueues))
                 throw std::runtime_error(
-                    concatenate("[fused-a2a] GemmRS needs 2 rotating buffers when launches run "
+                    concatenate("[fused-a2a] GemmRS/GemmAR need 2 rotating buffers when launches run "
                                 "back to back (",
                                 warmups,
                                 " warmups, ",
@@ -345,7 +345,7 @@ namespace TensileLite
             : m_devices(devices)
         {
             auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(&problem);
-            if(validating && gemm != nullptr && gemm->fusedA2A() == FusedA2A::GemmRS
+            if(validating && gemm != nullptr && isFusedRSFamily(gemm->fusedA2A())
                && gemm->world() > 1)
                 m_gemm = gemm;
         }
@@ -356,8 +356,12 @@ namespace TensileLite
             auto const&  inputs    = dynamic_cast<ContractionInputs const&>(*ctx.inputArr[slot]);
             auto const&  recv      = m_gemm->tensors()[ContractionProblemGemm::TENSOR::A2A_BUF];
             size_t const slotBytes = recv.strides()[2] * static_cast<size_t>(recv.elementBytes());
-            for(size_t s = 0; s < m_gemm->world(); s++)
-                if(s != d)
+            // GemmRS: the other sources' partials. GemmAR: those, and the whole all-reduced D
+            // (slots W..2W-1).
+            size_t const world = m_gemm->world();
+            size_t const slots = recv.sizes()[2];
+            for(size_t s = 0; s < slots; s++)
+                if(s != d || s >= world)
                     HIP_CHECK_EXC(hipMemsetAsync(static_cast<char*>(inputs.a2aBuf) + s * slotBytes,
                                                  0xFF,
                                                  slotBytes,

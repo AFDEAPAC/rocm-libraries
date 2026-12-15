@@ -11129,7 +11129,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     # Persistent copy of the grid-wide WG count for the counter3 last-WG election;
     # latched in graWorkGroup because NumWorkGroups0/1 can be borrowed as temps later.
-    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS"):
+    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR"):
       self.defineSgpr("FusedTotalWGs", 1)
       # Counter-block base, loaded once in the prologue. Every region is reached
       # from it by immediate offset (client/src/DeviceContext.cpp).
@@ -11147,7 +11147,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # the epilogue needs for that peer is an immediate off it, so the SDMA
       # emitters do no address arithmetic of their own.
       self.defineSgpr("FusedPeerGroupPtr", 1)
-      if kernel["ProblemType"]["FusedA2A"] == "GemmRS":
+      if kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR"):
         # Owner rank of this WG's token segment, -1 when the segment is this rank's own.
         self.defineSgpr("FusedRSDst", 1)
 

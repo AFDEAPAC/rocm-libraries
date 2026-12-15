@@ -255,6 +255,13 @@ def emitFusedRSGate(module, recvLabelName):
   module.add(SCBranchSCC1(labelName=recvLabelName, comment="own segment -> RECV pass"))
 
 FUSED_RS_POLL_SLEEP = 16
+# Modes on GemmRS's band tiling and two-pass store, and those whose RECV pass then all-gathers each
+# band into every rank's a2aBuf (GemmAR: the reduced segment).
+FUSED_RS_MODES = ("GemmRS", "GemmAR")
+FUSED_AG_STAGE_MODES = ("GemmAR",)
+# The all-gather stage's flag slots (one u32 per source, a bit per band) in the flag block, past the
+# GemmRS slots [0, 32) and the outbound counter at 64: [96, 128) within FUSED_A2A_FLAG_BLOCK_BYTES.
+FUSED_RS_AG_FLAG_OFFSET = 96
 
 def fusedA2ALoadFlagBaseByRank(module, kw, flagBaseSgpr, rankSgpr, groupOffSgpr):
   """flagBaseSgpr (4-aligned quad) = peer_<rank>_flagPtr, peer_<rank>_bufPtr; groupOffSgpr = rank's peer
@@ -920,7 +927,7 @@ class GlobalWriteBatchWriter:
     # the tile is done and every PUSH store of this WG has been issued.
     if self.kernel["ProblemType"]["FusedA2A"] == "GemmA2A" and self.batchIdx == self.numBatches - 1:
       self._emitFusedA2AHandshake(module, dstRankSgpr)
-    elif self.kernel["ProblemType"]["FusedA2A"] == "GemmRS" and self.batchIdx == self.numBatches - 1:
+    elif self.kernel["ProblemType"]["FusedA2A"] in FUSED_RS_MODES and self.batchIdx == self.numBatches - 1:
       self._emitFusedRSHandshake(module)
     # CompactLoopStore CLS countdown tail: emit countdown + branch + s_endpgm at
     # END of the CLS-loop body (= last batch of batchesPerCLSBody). Gated by
@@ -2322,8 +2329,11 @@ class GlobalWriteBatchWriter:
     # move is an SDMA copy issued afterwards, not a CU store.  Those stores must bypass
     # L2 (sc1) because gfx950's L2 is coherent only within one XCD while the SDMA engine
     # reads from HBM -- an L2-resident tile would be copied stale.
-    fusedA2APushPass = self.kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS") and \
-                       self.parentWriter.states.fusedA2ADispatchMode == "PUSH"
+    # GemmAR also copies its RECV-pass tiles (the all-gather stage).
+    _dispatch = self.parentWriter.states.fusedA2ADispatchMode
+    _mode = self.kernel["ProblemType"]["FusedA2A"]
+    fusedA2APushPass = (_mode in ("GemmA2A",) + FUSED_RS_MODES and _dispatch == "PUSH") or \
+                       (_mode in FUSED_AG_STAGE_MODES and _dispatch == "RECV")
 
     if is16bitSubtile:
       assert self.kernel["BufferStore"], \
@@ -3557,7 +3567,7 @@ class GlobalWriteBatchWriter:
                         comment="flag addr hi (carry)"))
 
   def _emitFusedA2ASdmaIssue(self, module, dstRankSgpr, myRankSgpr, nShardSgpr,
-                             flagBaseSgpr, tmpSgpr, bandSgpr, bandRows):
+                             flagBaseSgpr, tmpSgpr, bandSgpr, bandRows, agStage=None):
     """Build and submit this (peer, band)'s SDMA COPY, from the single elected
     lane of the elected WG.
 
@@ -3584,6 +3594,12 @@ class GlobalWriteBatchWriter:
 
     FusedA2A=GemmRS takes its fields from _fusedRSComputeCopyFields instead.
 
+    agStage: None, or the all-gather stage of GemmAR as (rowOwnerSgpr, bitRankSgpr): the
+    COPY's destination row is (myRank - rowOwner)*segN + band*bandRows of dst's receive buffer
+    (rowOwner = myRank - W, the all-reduced region after the W partial slots), and the band ATOMIC
+    raises bit (band - bitRank*segBands) of dst's all-gather flag slot for myRank
+    (FUSED_RS_AG_FLAG_OFFSET).
+
     Args:
       dstRankSgpr:  1 SGPR, the peer rank p (== this WG's dst_rank).
       myRankSgpr:   1 SGPR, this card's rank.
@@ -3605,7 +3621,7 @@ class GlobalWriteBatchWriter:
     gfx1250   = kw.states.version[:2] == (12, 5)
     pkt       = SdmaPacketEmitter(gfx1250=gfx1250)
     ring      = SdmaRingEmitter(groupImm=fusedBase + layout["peer_0_flagPtr"], gfx1250=gfx1250)
-    bandAtomic = self.kernel["ProblemType"]["FusedA2A"] == "GemmRS"
+    bandAtomic = self.kernel["ProblemType"]["FusedA2A"] in FUSED_RS_MODES
     reserveDwords = COPY_PACKET_DWORDS + (ATOMIC_PACKET_DWORDS if bandAtomic else 0)
 
     module.addComment1("fused-A2A: build + submit the SDMA COPY_SUBWIN packet")
@@ -3650,9 +3666,9 @@ class GlobalWriteBatchWriter:
     # not be clobbered.
     srcBaseSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_sdmaSrcBase", preventOverflow=False)
     tmp64Sgpr   = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_sdmaOffset64", preventOverflow=False)
-    if self.kernel["ProblemType"]["FusedA2A"] == "GemmRS":
+    if self.kernel["ProblemType"]["FusedA2A"] in FUSED_RS_MODES:
       self._fusedRSComputeCopyFields(module, pkt.packetElementLog2,
-                                     dstRankSgpr, bandSgpr, myRankSgpr, nShardSgpr,
+                                     agStage[0] if agStage else dstRankSgpr, bandSgpr, myRankSgpr, nShardSgpr,
                                      kw.sgprs["AddressD"], srcPitchName, recvBaseSgpr,
                                      srcBaseSgpr, srcPitchPkS,
                                      nShardPkS, sliceS, rectYS,
@@ -3700,7 +3716,7 @@ class GlobalWriteBatchWriter:
                          pendSgpr, offSgpr)
     if bandAtomic:
       self._emitFusedRSBandAtomic(module, pkt, ring, pktBlock, dstRankSgpr, myRankSgpr, flagBaseSgpr, tmpSgpr,
-                                  bandSgpr, pendSgpr, offSgpr)
+                                  bandSgpr, pendSgpr, offSgpr, agStage)
     ring.emitSubmitPacket(module, kw, "FusedPeerGroupPtr", "FusedCounterPtr", cursorOffSgpr,
                           curSgpr, pendSgpr)
 
@@ -3815,16 +3831,22 @@ class GlobalWriteBatchWriter:
     kw.sgprPool.checkIn(selfBaseSgpr)
 
   def _emitFusedRSBandAtomic(self, module, pkt, ring, pktBlock, ownerSgpr, myRankSgpr, flagBaseSgpr, tmpSgpr,
-                             bandSgpr, pendSgpr, offSgpr):
+                             bandSgpr, pendSgpr, offSgpr, agStage=None):
     """Place, behind the band's COPY in its reservation, the ATOMIC adding the band's bit
     (fusedRSBandBit) to peer_flagPtr[owner][myRank]. gfx1250: lane 1 builds and places it; gfx9: the
     SGPR block is rebuilt and placed with no further padding (emitPlacePacket, BLOCK REUSE).
+    agStage (see _emitFusedA2ASdmaIssue): the all-gather flag slot and bit instead.
     tmpSgpr: 2 scratch SGPRs."""
     from .SdmaPacketEmitter import ATOMIC_PACKET_DWORDS
     kw = self.parentWriter
     flagAddrSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedRS_bandFlagAddr", preventOverflow=False)
     self._fusedA2AComputeFlagAddr(module, flagBaseSgpr, myRankSgpr, flagAddrSgpr, tmpSgpr)
-    fusedRSBandBit(module, tmpSgpr + 1, bandSgpr, ownerSgpr)
+    if agStage:
+      module.add(SAddU32(dst=sgpr(flagAddrSgpr), src0=sgpr(flagAddrSgpr), src1=FUSED_RS_AG_FLAG_OFFSET,
+                         comment="fused-AG: all-gather flag slot"))
+      module.add(SAddCU32(dst=sgpr(flagAddrSgpr + 1), src0=sgpr(flagAddrSgpr + 1), src1=0,
+                          comment="fused-AG: all-gather flag slot (hi)"))
+    fusedRSBandBit(module, tmpSgpr + 1, bandSgpr, agStage[1] if agStage else ownerSgpr)
     if not pkt.gfx1250:
       module.add(SMovB32(dst=sgpr(offSgpr), src=0, comment="band ATOMIC follows the COPY: no further padding"))
       self._emitFusedA2ABuildAtomic(module, pkt, pktBlock, flagAddrSgpr, sgpr(tmpSgpr + 1))
@@ -3913,7 +3935,7 @@ class GlobalWriteBatchWriter:
     module.add(self.getEdgeMovInstType()(EXEC(), 1,
                "fused-A2A: isolate lane 0 so the atomic fires once per WG"))
 
-  def _emitFusedA2ACounter2Election(self, module, dstRankSgpr, tmpSgpr, notLastLabelName):
+  def _emitFusedA2ACounter2Election(self, module, dstRankSgpr, tmpSgpr, notLastLabelName, myRankSgpr=None):
     """counter2[dstRankSgpr] elects this card's last COPY submitter to that rank; every other work-group
     branches to notLastLabelName. tmpSgpr: 1 scratch SGPR."""
     from .Signature import FUSED_A2A_COUNTER2_OFFSET
@@ -3928,6 +3950,16 @@ class GlobalWriteBatchWriter:
                         comment="counter2[dst_rank] hi (carry)"))
     module.add(SSubU32(dst=sgpr(c2Limit), src0=sgpr("FusedTokenTiles"), src1=1,
                        comment="wrap limit = tokenTiles - 1"))
+    if self.kernel["ProblemType"]["FusedA2A"] == "GemmAR":
+      # A peer's queue carries segBands GemmRS COPYs and segBands all-gather COPYs; the loopback
+      # queue only the all-gather ones.
+      assert myRankSgpr is not None, "GemmAR counter2 election needs myRank"
+      module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr("FusedTokenTiles"), shiftHex=1,
+                                comment="fused-AR: 2 * segBands"))
+      module.add(SSubU32(dst=sgpr(tmpSgpr), src0=sgpr(tmpSgpr), src1=1, comment="fused-AR: 2 * segBands - 1"))
+      module.add(SCmpEQU32(src0=sgpr(dstRankSgpr), src1=sgpr(myRankSgpr), comment="fused-AR: loopback queue?"))
+      module.add(SCSelectB32(dst=sgpr(c2Limit), src0=sgpr(c2Limit), src1=sgpr(tmpSgpr),
+                             comment="fused-AR: wrap limit per queue"))
     module.add(SMovB32(dst=sgpr(tmpSgpr), src=sgpr(c2Limit),
                        comment="SDATA in = limit; the atomic overwrites it with the pre-op value"))
     self._emitFusedA2ACounterInc(module, tmpSgpr, counter2PtrSgpr, FUSED_A2A_COUNTER2_OFFSET, "counter2",
@@ -4509,7 +4541,13 @@ class GlobalWriteBatchWriter:
       self._emitFusedRSPush(module)
       module.add(SBranch(labelName=tallyLabel.getLabelName(), comment="fused-RS: counter3 tally in the RECV pass"))
     else:
+      agStage = self.kernel["ProblemType"]["FusedA2A"] in FUSED_AG_STAGE_MODES
+      if agStage:
+        module.add(SWaitCnt(vscnt=0, comment="fused-AG: this wave's D stores are done"))
+        module.add(SBarrier(comment="fused-AG SDMA handshake sync: every wave's D stores are done"))
       self._emitFusedA2AWave0Election(module, afterLabel.getLabelName())
+      if agStage:
+        self._emitFusedAGPush(module)
       module.add(tallyLabel)
       kw.states.fusedRSTallyLabel = None
       self._emitFusedA2ACounter3Tally(module, afterLabel.getLabelName())
@@ -4566,12 +4604,86 @@ class GlobalWriteBatchWriter:
     if ck > 1:
       kw.sgprPool.checkIn(bandSgpr)
 
-    self._emitFusedA2ACounter2Election(module, "FusedRSDst", tmpSgpr, notLastLabel.getLabelName())
+    self._emitFusedA2ACounter2Election(module, "FusedRSDst", tmpSgpr, notLastLabel.getLabelName(), myRankSgpr)
     self._emitFusedA2AQueueTailAtomics(module, "FusedRSDst", myRankSgpr, flagBaseSgpr, tmpSgpr, peerFlag=False)
     module.add(notLastLabel)
     kw.sgprPool.checkIn(flagBaseSgpr)
     kw.sgprPool.checkIn(tmpSgpr)
     kw.sgprPool.checkIn(myRankSgpr)
+
+  def _emitFusedAGPush(self, module: Module):
+    """GemmAR all-gather stage, run by lane 0 of wave 0 of an own-segment work-group once
+    every wave's D stores (sc1) are done: counter1[band] elects the band's last WG, which copies the
+    band of its D (the reduced segment) to every rank's a2aBuf, its
+    own through the loopback queue, each COPY followed by an ATOMIC raising the band's bit in that
+    rank's all-gather flag slot for this rank. counter2[dst] elects the last COPY submitter of each
+    queue, which puts the queue-tail outbound ATOMIC."""
+    from .Signature import FUSED_A2A_COUNTER1_OFFSET, fusedA2AKernArgLayout
+    kw = self.parentWriter
+    layout = fusedA2AKernArgLayout()
+    fusedBase = kw.states.fusedA2AKernArgBase
+    mt0, mt1 = self.kernel["MacroTile0"], self.kernel["MacroTile1"]
+    ck = self.kernel["ClusterDim"][1]
+    assert ck == 1, "the all-gather stage has no cluster support"
+    notLastLabel = Label(kw.labels.getNameInc("fusedAG_push_notlast"), "")
+    loopLabel = Label(kw.labels.getNameInc("fusedAG_push_dst"), "")
+    nextLabel = Label(kw.labels.getNameInc("fusedAG_push_next"), "")
+    module.addComment1("fused-AG: all-gather this band to every rank")
+
+    rankW = kw.sgprPool.checkOutAligned(2, 2, tag="fusedAG_rankW", preventOverflow=False)
+    myRankSgpr, wSgpr = rankW, rankW + 1
+    targetSgpr = kw.sgprPool.checkOut(1, tag="fusedAG_target", preventOverflow=False)
+    counterSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedAG_counter1Ptr", preventOverflow=False)
+    tmpSgpr = kw.sgprPool.checkOut(2, tag="fusedAG_tmp", preventOverflow=False)
+    module.add(SLoadB64(dst=sgpr(rankW, 2), base=sgpr("KernArgAddress", 2),
+                        soffset=hex(fusedBase + layout["FusedMyRank"]), comment="fused-AG: FusedMyRank, FusedW"))
+    module.add(SLShiftRightB32(dst=sgpr(targetSgpr), shiftHex=int(log2(mt0)), src=sgpr("SizesFree+0"),
+                               comment="fused-AG: WGs per band = M-tiles = M >> log2(MT0=%u)" % mt0))
+    module.add(SSubU32(dst=sgpr(targetSgpr), src0=sgpr(targetSgpr), src1=1,
+                       comment="fused-AG: counter1 wrap limit = WGs per band - 1"))
+    bandSgpr = fusedRSBand(module, None, ck)
+    module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr(bandSgpr), shiftHex=2,
+                              comment="fused-AG: counter1 index = band; * 4"))
+    module.add(SAddU32(dst=sgpr(counterSgpr), src0=sgpr("FusedCounterPtr"), src1=sgpr(tmpSgpr),
+                       comment="fused-AG: &counter1[band] lo"))
+    module.add(SAddCU32(dst=sgpr(counterSgpr + 1), src0=sgpr("FusedCounterPtr+1"), src1=0,
+                        comment="fused-AG: &counter1[band] hi"))
+    module.add(SWaitCnt(kmcnt=0, comment="fused-AG: wait FusedMyRank, FusedW"))
+    module.add(SMovB32(dst=sgpr(tmpSgpr), src=sgpr(targetSgpr), comment="fused-AG: SDATA in = wrap limit"))
+    self._emitFusedA2ACounterInc(module, tmpSgpr, counterSgpr, FUSED_A2A_COUNTER1_OFFSET, "counter1",
+                                 "fused-AG: old1 = atomic_inc(counter1[band])")
+    module.add(SCmpEQU32(src0=sgpr(tmpSgpr), src1=sgpr(targetSgpr), comment="fused-AG: last WG of the band?"))
+    module.add(SCBranchSCC0(labelName=notLastLabel.getLabelName(), comment="fused-AG: no -> no COPY"))
+    kw.sgprPool.checkIn(counterSgpr)
+    kw.sgprPool.checkIn(targetSgpr)
+
+    # Destination row owner and band-bit base (see _emitFusedA2ASdmaIssue agStage).
+    rowOwner = kw.sgprPool.checkOut(1, tag="fusedAG_rowOwner", preventOverflow=False)
+    bitRank = kw.sgprPool.checkOut(1, tag="fusedAG_bitRank", preventOverflow=False)
+    module.add(SSubU32(dst=sgpr(rowOwner), src0=sgpr(myRankSgpr), src1=sgpr(wSgpr),
+                       comment="fused-AR: row owner = myRank - W (rows after the W partial slots)"))
+    module.add(SMovB32(dst=sgpr(bitRank), src=sgpr(myRankSgpr), comment="fused-AR: band bit base = myRank"))
+
+    dstSgpr = kw.sgprPool.checkOut(1, tag="fusedAG_dst", preventOverflow=False)
+    flagBaseSgpr = kw.sgprPool.checkOutAligned(4, 4, tag="fusedAG_flagBase", preventOverflow=False)
+    module.add(SMovB32(dst=sgpr(dstSgpr), src=0, comment="fused-AG: dst = 0"))
+    module.add(loopLabel)
+    fusedA2ALoadFlagBaseByRank(module, self.parentWriter, flagBaseSgpr, dstSgpr, "FusedPeerGroupPtr")
+    self._emitFusedA2ASdmaIssue(module, dstSgpr, myRankSgpr, "FusedNShard",
+                                flagBaseSgpr, tmpSgpr, bandSgpr, mt1 * ck, agStage=(rowOwner, bitRank))
+    self._emitFusedA2ACounter2Election(module, dstSgpr, tmpSgpr, nextLabel.getLabelName(), myRankSgpr)
+    self._emitFusedA2AQueueTailAtomics(module, dstSgpr, myRankSgpr, flagBaseSgpr, tmpSgpr, peerFlag=False)
+    module.add(nextLabel)
+    module.add(SAddU32(dst=sgpr(dstSgpr), src0=sgpr(dstSgpr), src1=1, comment="fused-AG: next dst"))
+    module.add(SCmpLtU32(src0=sgpr(dstSgpr), src1=sgpr(wSgpr), comment="fused-AG: dst < W?"))
+    module.add(SCBranchSCC1(labelName=loopLabel.getLabelName(), comment="fused-AG: next destination"))
+    kw.sgprPool.checkIn(flagBaseSgpr)
+    kw.sgprPool.checkIn(dstSgpr)
+    kw.sgprPool.checkIn(bitRank)
+    kw.sgprPool.checkIn(rowOwner)
+    module.add(notLastLabel)
+    kw.sgprPool.checkIn(tmpSgpr)
+    kw.sgprPool.checkIn(rankW)
 
   def _emitFusedA2ACounter3Tally(self, module: Module, notLastLabelName):
     """counter3 tally of every WG; all but the globally last branch to notLastLabelName."""
@@ -4626,22 +4738,49 @@ class GlobalWriteBatchWriter:
     module.add(kw.argLoader.loadKernArg(drainSgpr, "KernArgAddress",
       sgprOffset=hex(fusedBase + layout["FusedDrain"]), dword=1))
     module.add(SWaitCnt(kmcnt=0, comment="fused-RS: wait FusedMyRank, FusedW, FusedDrain"))
-    module.add(SCmpEQU32(src0=sgpr(wSgpr), src1=1, comment="fused-RS: W == 1?"))
-    module.add(SCBranchSCC1(labelName=skipLabel.getLabelName(), comment="fused-RS: W == 1 -> nothing to drain"))
-
+    mode = self.kernel["ProblemType"]["FusedA2A"]
+    agStage = mode in FUSED_AG_STAGE_MODES
+    rsSkipLabel = Label(kw.labels.getNameInc("fusedRS_drain_rs_skip"), "")
     flagBaseSgpr = kw.sgprPool.checkOutAligned(4, 4, tag="fusedRS_drainFlagBase", preventOverflow=False)
     tmpSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedRS_drainTmp", preventOverflow=False)
-    fusedA2ALoadFlagBaseByRank(module, self.parentWriter, flagBaseSgpr, rankWSgpr, tmpSgpr)
-    fusedRSOtherSourcesExec(module, tmpSgpr, rankWSgpr, self.wavelen == 64)
-    want = tmpSgpr
-    module.add(SSubU32(dst=sgpr(want), src0=32, src1=sgpr("FusedTokenTiles"), comment="fused-RS: 32 - segBands"))
-    module.add(SLShiftRightB32(dst=sgpr(want), shiftHex=sgpr(want), src=-1,
-                               comment="fused-RS: every band = (1 << segBands) - 1"))
-
     vOff = kw.vgprPool.checkOut(1, tag="fusedRS_drainPollOff")
     vVal = kw.vgprPool.checkOut(1, tag="fusedRS_drainPollVal")
+    want = tmpSgpr
+    fusedA2ALoadFlagBaseByRank(module, self.parentWriter, flagBaseSgpr, rankWSgpr, tmpSgpr)
+    module.add(SCmpEQU32(src0=sgpr(wSgpr), src1=1, comment="fused-RS: W == 1?"))
+    # GemmRS has nothing to drain at W == 1; the all-gather stage still copied to itself.
+    module.add(SCBranchSCC1(labelName=(rsSkipLabel if agStage else skipLabel).getLabelName(),
+                            comment="fused-RS: W == 1 -> no partials to drain"))
+
+    def allBands():
+      module.add(SSubU32(dst=sgpr(want), src0=32, src1=sgpr("FusedTokenTiles"), comment="fused-RS: 32 - segBands"))
+      module.add(SLShiftRightB32(dst=sgpr(want), shiftHex=sgpr(want), src=-1,
+                                 comment="fused-RS: every band = (1 << segBands) - 1"))
+
+    fusedRSOtherSourcesExec(module, tmpSgpr, rankWSgpr, self.wavelen == 64)
+    allBands()
     self._emitFusedA2ADrainRecv(module, flagBaseSgpr, sgpr(want), pollLabel, vOff, vVal)
-    self._emitFusedA2ADrainSend(module, flagBaseSgpr, drainSgpr, drainSgpr, wSgpr, vOff, vVal, others=True)
+    module.add(rsSkipLabel)
+    if agStage:
+      # Every rank, this one included, all-gathers its segment here: one lane per source, all W.
+      agPollLabel = Label(kw.labels.getNameInc("fusedAG_drain_poll"), "")
+      agBaseSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedAG_drainFlagBase", preventOverflow=False)
+      module.add(SAddU32(dst=sgpr(agBaseSgpr), src0=sgpr(flagBaseSgpr), src1=FUSED_RS_AG_FLAG_OFFSET,
+                         comment="fused-AG: all-gather flag slots"))
+      module.add(SAddCU32(dst=sgpr(agBaseSgpr + 1), src0=sgpr(flagBaseSgpr + 1), src1=0,
+                          comment="fused-AG: all-gather flag slots (hi)"))
+      module.add(SBfmB32(dst=sgpr(tmpSgpr), src0=sgpr(wSgpr), src1=0, comment="fused-AG: (1 << W) - 1"))
+      if self.wavelen == 64:
+        module.add(SMovB32(dst=sgpr(tmpSgpr + 1), src=0, comment="fused-AG: lanes 32-63 off"))
+        module.add(SMovB64(dst=EXEC(), src=sgpr(tmpSgpr, 2), comment="fused-AG: EXEC = every source"))
+      else:
+        module.add(SMovB32(dst=EXEC(), src=sgpr(tmpSgpr), comment="fused-AG: EXEC = every source"))
+      allBands()
+      self._emitFusedA2ADrainRecv(module, agBaseSgpr, sgpr(want), agPollLabel, vOff, vVal)
+      kw.sgprPool.checkIn(agBaseSgpr)
+    # GemmRS: one queue-tail ATOMIC per peer queue (W - 1); the all-gather stage also uses the
+    # loopback queue (W).
+    self._emitFusedA2ADrainSend(module, flagBaseSgpr, drainSgpr, drainSgpr, wSgpr, vOff, vVal, others=not agStage)
     kw.vgprPool.checkIn(vVal)
     kw.vgprPool.checkIn(vOff)
     kw.sgprPool.checkIn(tmpSgpr)

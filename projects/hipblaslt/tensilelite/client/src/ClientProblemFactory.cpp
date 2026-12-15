@@ -181,13 +181,13 @@ namespace TensileLite
                     int const k      = static_cast<int>(m_problemSizes[i].at(3));
                     int const m      = static_cast<int>(m_problemSizes[i].at(0));
                     if(m_fusedA2A == FusedA2A::A2AGemm  ? extent != k
-                       : m_fusedA2A == FusedA2A::GemmRS ? extent != m
+                       : isFusedRSFamily(m_fusedA2A) ? extent != m
                                                         : extent < 1)
                         throw std::invalid_argument(concatenate(
                             "fused-a2a-extent=",
                             extent,
                             m_fusedA2A == FusedA2A::A2AGemm  ? concatenate(" must equal K=", k)
-                            : m_fusedA2A == FusedA2A::GemmRS ? concatenate(" must equal M=", m)
+                            : isFusedRSFamily(m_fusedA2A) ? concatenate(" must equal M=", m)
                                                              : std::string(" must be >= 1")));
                 }
             }
@@ -778,7 +778,7 @@ namespace TensileLite
                                                         rv.back().boundSize(0),
                                                         " is not a multiple of world=",
                                                         m_worlds[i]));
-                                    if(m_fusedA2A == FusedA2A::GemmRS
+                                    if(isFusedRSReduce(m_fusedA2A)
                                        && rv.back().freeSizeB(0) % m_worlds[i] != 0)
                                         throw std::invalid_argument(
                                             concatenate("N=",

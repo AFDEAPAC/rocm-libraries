@@ -5063,7 +5063,7 @@ class KernelWriterAssembly(KernelWriter):
 
     # Start of WGM algos
     sgprWGM = "WGM"
-    if kernel["ProblemType"]["FusedA2A"] == "GemmRS":
+    if kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR"):
       module.add(FusedRSWgRemap(self, kernel))
     elif len(kernel["SpaceFillingAlgo"]):
       module.addComment0("Start of Generic WGM algo")
@@ -5080,7 +5080,7 @@ class KernelWriterAssembly(KernelWriter):
     # (clusterPadEarlyExit).
     if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
       module.add(FusedA2AWgRemap(self, kernel))
-    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS"):
+    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR"):
       module.add(SMulI32(dst=sgpr("FusedTotalWGs"), src0=sgpr("NumWorkGroups0"),
                          src1=sgpr("NumWorkGroups1"),
                          comment="FusedTotalWGs = NumWorkGroups0 * NumWorkGroups1 (counter3 election target)"))
@@ -22309,7 +22309,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(VMovB32(dst=vgpr("AmaxOut"), src="0"))
     if self.states.numStoreSgprToLoad or self.states.numStoreSgprToLoad2: # Wait for kernel args
       module.add(SWaitCnt(kmcnt=0, comment="wait for %u bytes of kern args."%((self.states.numStoreSgprToLoad+self.states.numStoreSgprToLoad2) * 4)))
-    if kernel["ProblemType"]["FusedA2A"] == "GemmRS":
+    if kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR"):
       self.states.fusedRSRecvSgprs = emitFusedRSRecvWait(module, self)
 
     if not noGSUBranch:
@@ -23784,7 +23784,7 @@ class KernelWriterAssembly(KernelWriter):
                     vectorDataTypes, dim=factorDim,
                     emitGateResidual=emitGateResidual)
     ssRecv = None
-    if kernel["ProblemType"]["FusedA2A"] == "GemmRS" and kernel["GlobalSplitU"] == 1:
+    if kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR") and kernel["GlobalSplitU"] == 1:
       ssRecv = StoreState(self, kernel, gwvw, edge, beta, atomic, element, vectorDataTypes, dim=factorDim,
                           emitGateResidual=emitGateResidual, fusedRSRecv=True)
     # New store arm: any dwordx4 base hoisted in a previous arm is unreachable from here.
@@ -23979,15 +23979,15 @@ class KernelWriterAssembly(KernelWriter):
             biasLocalBarrierInit = True
           return m
 
-        if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS"):
+        if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS", "GemmAR"):
           # Hoist the PUSH/local dispatch gate out of the per-store body: emit ONE
           # runtime gate, then the whole store body twice -- once with only the PUSH
           # version (mode "PUSH"), once with only the local version (mode "LOCAL").
           # Between the two passes, roll back the codegen-time StoreState (ss) and
           # biasLocalBarrierInit to the batch-loop start so the LOCAL pass regenerates
           # identical addresses/waitcnts from the same starting state.
-          # GemmRS: the gate reads FusedRSDst and the second pass is "RECV".
-          gemmRS = kernel["ProblemType"]["FusedA2A"] == "GemmRS"
+          # GemmRS, GemmAR: the gate reads FusedRSDst and the second pass is "RECV".
+          gemmRS = kernel["ProblemType"]["FusedA2A"] in ("GemmRS", "GemmAR")
           if gemmRS:
             localLabel = Label(self.labels.getNameInc("fusedRS_hoist_recv"), "")
             afterLabel = Label(self.labels.getNameInc("fusedRS_hoist_after"), "")

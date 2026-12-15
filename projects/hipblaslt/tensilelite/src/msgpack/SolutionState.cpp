@@ -915,7 +915,7 @@ namespace TensileLite
         }
 
         // Contractions.ProblemType.FromOriginalState reads FusedA2A as one of
-        // Disabled, GemmA2A, A2AGemm or GemmRS, and a missing key as Disabled.
+        // Disabled, GemmA2A, A2AGemm, GemmRS or GemmAR, and a missing key as Disabled.
         FusedA2A fusedA2AMode(Dict const& d)
         {
             if(!d.has("FusedA2A"))
@@ -927,7 +927,8 @@ namespace TensileLite
                 if(ToString(mode) == name)
                     return mode;
             }
-            throw std::runtime_error("FusedA2A must be Disabled, GemmA2A, A2AGemm or GemmRS");
+            throw std::runtime_error(
+                "FusedA2A must be Disabled, GemmA2A, A2AGemm, GemmRS or GemmAR");
         }
 
         // Contractions.ProblemType.FromOriginalState.
@@ -1463,8 +1464,10 @@ namespace TensileLite
                 rv.push_back(withValue<GemmA2AShape>(std::array<int64_t, 3>{
                     state.integer("MacroTile0"), gfx1250 ? 16 : 19, gfx1250 ? 16 : 14}));
             }
-            else if(problemType.record.fusedA2A == FusedA2A::GemmRS)
+            else if(isFusedRSFamily(problemType.record.fusedA2A))
             {
+                auto const isa     = state["ISA"].list();
+                bool const gfx1250 = isa[0].integer() == 12 && isa[1].integer() == 5;
                 std::vector<int64_t> clusterDim{1, 1};
                 if(auto const* dim = state.find("ClusterDim"))
                     clusterDim = dim->integers();
@@ -1475,8 +1478,8 @@ namespace TensileLite
                                                                   state.integer("MacroTile1"),
                                                                   clusterDim[0],
                                                                   clusterDim[1],
-                                                                  16,
-                                                                  16}));
+                                                                  gfx1250 ? 16 : 19,
+                                                                  gfx1250 ? 16 : 14}));
             }
 
             // Exact-size custom kernels record the M/N/K window they won.
