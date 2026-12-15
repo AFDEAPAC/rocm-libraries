@@ -39,6 +39,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -51,6 +52,52 @@ namespace TensileLite
     {
         namespace
         {
+            // FC_DUMP_DIR=<dir>: write card's host A and B and its device D (raw bytes) to
+            // <dir>/rank<card>_{A,B,D}.bin and their sizes and strides to <dir>/rank<card>_meta.txt,
+            // so an external program can recompute the collective on the same data.
+            void dumpRankTensors(ContractionProblemGemm const& problem,
+                                 ContractionInputs const&      reference,
+                                 ContractionInputs const&      result,
+                                 size_t                        card)
+            {
+                char const* dir = std::getenv("FC_DUMP_DIR");
+                if(dir == nullptr || *dir == '\0')
+                    return;
+                std::string const prefix = std::string(dir) + "/rank" + std::to_string(card) + "_";
+                auto const&       tensors = problem.tensors();
+                auto const&       a       = tensors[ContractionProblemGemm::TENSOR::A];
+                auto const&       b       = tensors[ContractionProblemGemm::TENSOR::B];
+                auto const&       d       = tensors[ContractionProblemGemm::TENSOR::D];
+                auto write = [&](char const* name, void const* p, size_t bytes) {
+                    std::ofstream f(prefix + name + ".bin", std::ios::binary);
+                    f.write(static_cast<char const*>(p), static_cast<std::streamsize>(bytes));
+                };
+                write("A", reference.a, a.totalAllocatedBytes());
+                write("B", reference.b, b.totalAllocatedBytes());
+                std::vector<char> hostD(d.totalAllocatedBytes());
+                if(result.gpu)
+                    HIP_CHECK_EXC(
+                        hipMemcpy(hostD.data(), result.d, hostD.size(), hipMemcpyDeviceToHost));
+                else
+                    std::memcpy(hostD.data(), result.d, hostD.size());
+                write("D", hostD.data(), hostD.size());
+                std::ofstream meta(prefix + "meta.txt");
+                auto describe = [&](char const* name, TensorDescriptor const& t) {
+                    meta << name << " bytes " << t.totalAllocatedBytes() << " sizes";
+                    for(auto s : t.sizes())
+                        meta << " " << s;
+                    meta << " strides";
+                    for(auto s : t.strides())
+                        meta << " " << s;
+                    meta << "\n";
+                };
+                describe("A", a);
+                describe("B", b);
+                describe("D", d);
+                meta << "world " << problem.world() << "\nfusedA2A " << problem.fusedA2A()
+                     << "\n";
+            }
+
             // Routes the SolveCPU timers to the per-solution categories for its lifetime.
             struct PerSolutionRefScope
             {
@@ -368,6 +415,7 @@ namespace TensileLite
                     if(gemmRS)
                         reference->d = m_gemmRSReduced.at(card).data();
                     rv = validate(*problem, *reference, *result);
+                    dumpRankTensors(*problem, *reference, *result, card);
                     if(gemmRS)
                     {
                         size_t const mismatches = gemmRSOwnSegmentMismatches(*problem,
