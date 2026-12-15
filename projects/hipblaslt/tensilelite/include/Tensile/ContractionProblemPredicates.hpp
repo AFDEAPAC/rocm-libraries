@@ -3677,6 +3677,71 @@ namespace TensileLite
                 }
             };
 
+            // value is the solution's MacroTile1. Each rank's N/W tokens are whole token
+            // blocks, so a tile reads one rank's slice, and one COPY_SUBWIN moves a block:
+            // K bf16 per row (rect_x, 14 bits of 16-byte elements), pitch ldb (19 bits).
+            struct AGGemmShape : public Predicate_CRTP<AGGemmShape, ContractionProblemGemm>
+            {
+                enum
+                {
+                    HasIndex = false,
+                    HasValue = true
+                };
+                int64_t value;
+
+                AGGemmShape() = default;
+                AGGemmShape(int64_t value)
+                    : value(value)
+                {
+                }
+
+                static std::string Type()
+                {
+                    return "AGGemmShape";
+                }
+
+                bool fits(ContractionProblemGemm const& problem) const
+                {
+                    const int64_t world = problem.world();
+                    const int64_t n     = problem.freeSizeB(0);
+                    const int64_t k     = problem.boundSize(0);
+                    if(world <= 0 || value <= 0 || n <= 0 || k <= 0 || problem.getParams().gsuc()
+                       || problem.batchMode() != ContractionProblemGemm::BATCHMODE::STRIDED)
+                        return false;
+                    for(size_t i = 0; i < problem.batchIndices().size(); i++)
+                        if(problem.batchSize(i) != 1)
+                            return false;
+                    auto const&   b   = problem.b();
+                    const int64_t ldb = b.strides()[problem.freeIndicesB()[0].i];
+                    return b.elementBytes() == 2 && problem.fusedA2AExtent() == n && n % world == 0
+                           && (n / world) % value == 0 && b.strides()[problem.boundIndices()[0].b] == 1
+                           && k % 8 == 0 && ldb % 8 == 0 && k * 2 / 16 <= (1 << 14)
+                           && ldb * 2 / 16 < (1 << 19) && ldb * value * 2 < (int64_t(1) << 32);
+                }
+
+                virtual bool operator()(ContractionProblemGemm const& problem) const override
+                {
+                    return fits(problem);
+                }
+
+                virtual bool debugEval(ContractionProblemGemm const& problem,
+                                       std::ostream&                 stream) const override
+                {
+                    bool               rv = fits(problem);
+                    std::ostringstream details;
+                    auto const&        b = problem.b();
+                    details << "world=" << problem.world() << " N=" << problem.freeSizeB(0)
+                            << " K=" << problem.boundSize(0) << " extent=" << problem.fusedA2AExtent()
+                            << " MT1=" << value << " bpeB=" << b.elementBytes()
+                            << " strideBK=" << b.strides()[problem.boundIndices()[0].b]
+                            << " ldb=" << b.strides()[problem.freeIndicesB()[0].i]
+                            << " (need bpeB == 2, extent == N, (N/world) % MT1 == 0, strideBK == 1,"
+                               " K % 8 == 0, ldb % 8 == 0, K*2/16 <= 2^14, batch == 1, gsuc == 0)";
+                    PredicateDebugger::printRow(stream, rv, this->type(), details.str());
+                    return rv;
+                }
+            };
+
             struct F32XdlMathOpEqual
                 : public Predicate_CRTP<F32XdlMathOpEqual, ContractionProblemGemm>
             {

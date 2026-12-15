@@ -283,6 +283,13 @@ class ExactDict(Problem):
           self.a2aExtent = self.sizes[0]
         if not 1 <= self.a2aExtent <= self.sizes[0]:
           raise RuntimeError("a2aExtent=%d must be in [1, M=%d]" % (self.a2aExtent, self.sizes[0]))
+      elif mode == "AGGemm":
+        if self.a2aExtent is None:
+          self.a2aExtent = self.sizes[1]
+        if self.a2aExtent != self.sizes[1]:
+          raise RuntimeError("a2aExtent=%d must equal N=%d" % (self.a2aExtent, self.sizes[1]))
+        if self.sizes[1] % self.world != 0:
+          raise RuntimeError("N=%d is not a multiple of world=%d" % (self.sizes[1], self.world))
       else:
         if self.a2aExtent is None:
           self.a2aExtent = self.sizes[3]
@@ -563,6 +570,8 @@ _defaultProblemType = {
     "OutputPeerD": False,
     # GemmA2A: the GEMM epilogue PUSHes the first AM feature columns to the peers.
     # A2AGemm: B's K shards are gathered from the peers into a2aBuf one shard at a time.
+    # AGGemm: B is the K x N gathered buffer holding this rank's N/W tokens; the peers' slices are
+    # pulled over SDMA and each tile waits for its token block.
     "FusedA2A": "Disabled",
     # For kernels putting arguments in workspaces instead of kernel arguments, they can choose to support user arguments input instead.
     "SupportUserArgs": True,
@@ -584,7 +593,7 @@ _defaultProblemType = {
     "DataTypeMXSB": "E8",
 }
 
-FUSED_A2A_MODES = ("Disabled", "GemmA2A", "A2AGemm")
+FUSED_A2A_MODES = ("Disabled", "GemmA2A", "A2AGemm", "AGGemm")
 
 
 def isFusedA2A(problemType):
@@ -1575,6 +1584,8 @@ class ProblemType(Mapping):
       name.append("GemmA2A")
     if self["FusedA2A"] == "A2AGemm":
       name.append("A2AGemm")
+    if self["FusedA2A"] == "AGGemm":
+      name.append("AGGemm")
     if self["Sparse"]:
       if self["Sparse"] == 2:
         name.append("SPBML%d"%(self["MetadataLayout"]))
