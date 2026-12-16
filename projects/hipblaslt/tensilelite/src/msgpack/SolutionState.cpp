@@ -915,7 +915,7 @@ namespace TensileLite
         }
 
         // Contractions.ProblemType.FromOriginalState reads FusedA2A as one of
-        // Disabled, GemmA2A, A2AGemm, GemmRS or GemmAR, and a missing key as Disabled.
+        // Disabled, GemmA2A, A2AGemm, GemmRS, GemmAR, GemmAG or GemmBcast, and a missing key as Disabled.
         FusedA2A fusedA2AMode(Dict const& d)
         {
             if(!d.has("FusedA2A"))
@@ -928,7 +928,7 @@ namespace TensileLite
                     return mode;
             }
             throw std::runtime_error(
-                "FusedA2A must be Disabled, GemmA2A, A2AGemm, GemmRS or GemmAR");
+                "FusedA2A must be Disabled, GemmA2A, A2AGemm, GemmRS, GemmAR, GemmAG or GemmBcast");
         }
 
         // Contractions.ProblemType.FromOriginalState.

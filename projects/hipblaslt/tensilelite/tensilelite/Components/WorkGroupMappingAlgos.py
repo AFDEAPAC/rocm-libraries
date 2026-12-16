@@ -1759,3 +1759,23 @@ def FusedRSWgRemap(writer, kernel):
     for s in (sT, sX, sO, sB, sQ, sU, sRank):
         writer.sgprPool.checkIn(s)
     return module
+
+def FusedAGWgRemap(writer, kernel):
+    """FusedA2A=GemmAG and GemmBcast: every tile is this rank's own (GemmAG's N is the rank's own
+    columns, GemmBcast's the whole D), so the grid
+    keeps its default order and FusedRSDst = -1. Latches FusedCounterPtr, FusedTokenTiles = bands =
+    NumWorkGroups1 and FusedNShard = segN = NumWorkGroups1 * MT1 (= N, a whole number of bands)."""
+    assert not clusterEnabled(kernel["ClusterDim"]), "FusedA2A=GemmAG has no cluster remap"
+    from .Signature import fusedA2AKernArgLayout
+    layout = fusedA2AKernArgLayout()
+    fusedBase = writer.states.fusedA2AKernArgBase
+    module = Module("FusedAGWgRemap")
+    module.addComment1("fused-AG: every tile is the rank's own")
+    module.add(SLoadB64(dst=sgpr("FusedCounterPtr", 2), base=sgpr("KernArgAddress", 2),
+                        soffset=hex(fusedBase + layout["counter_ptr"]), comment="counter_ptr"))
+    module.add(SMovB32(dst=sgpr("FusedTokenTiles"), src=sgpr("NumWorkGroups1"), comment="bands = N1"))
+    module.add(SLShiftLeftB32(dst=sgpr("FusedNShard"), shiftHex=int(log2(kernel["MacroTile1"])),
+                              src=sgpr("NumWorkGroups1"), comment="segN = N1 * MT1"))
+    module.add(SMovB32(dst=sgpr("FusedRSDst"), src=-1, comment="FusedRSDst = -1 (own tile)"))
+    module.add(SWaitCnt(kmcnt=0, comment="wait counter_ptr"))
+    return module
