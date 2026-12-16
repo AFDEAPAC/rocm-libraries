@@ -72,6 +72,17 @@ def test_problem_type_placeholder_str(problem_type, snapshot):
     } == snapshot
 
 
+def test_problem_type_placeholder_str_fused_a2a(raw):
+    plain = C.ProblemType.FromOriginalState(raw[4])
+    typed = plain.placeholderStr(includeBatch=True, includeType=True)
+    for mode in ("GemmA2A", "A2AGemm"):
+        d = deepcopy(raw[4])
+        d["FusedA2A"] = mode
+        fused = C.ProblemType.FromOriginalState(d)
+        assert fused.placeholderStr(includeBatch=True, includeType=True) == typed + "_" + mode
+        assert fused.placeholderStr() == plain.placeholderStr()
+
+
 def test_problem_type_predicates(problem_type, snapshot):
     preds = problem_type.predicates(includeBatch=True, includeOperation=True, includeType=True)
     assert {"tags": sorted(p.tag for p in preds)} == snapshot

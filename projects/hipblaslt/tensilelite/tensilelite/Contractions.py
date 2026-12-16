@@ -451,6 +451,10 @@ class ProblemType:
             ret += "_Type_{}{}".format(DataType(self.aType).toChar(), DataType(self.cType).toChar())
             if self.highPrecisionAccumulate:
                 ret += "_HPA"
+            # Fused A2A exact sizes also key on world and extent, so the fused library
+            # must not share a lazy library (and its MatchingLibrary) with the plain one.
+            if self.fusedA2A != 'Disabled':
+                ret += "_" + self.fusedA2A
 
         return ret
 
