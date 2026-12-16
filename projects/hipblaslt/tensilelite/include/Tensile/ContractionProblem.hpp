@@ -1446,6 +1446,8 @@ namespace TensileLite
         }
 
         // GemmA2A: [W][N][extent/W] recv in D's type. A2AGemm: [N][extent] gathered B in B's type.
+        // GemmRS: [W][N/W][M] in D's type. GemmAR: [2W][N/W][M], slots 0..W-1 as GemmRS and slots
+        // W..2W-1 the all-reduced D (M x N).
         void setA2ABuf()
         {
             const size_t tokens = freeSizeB(0);
@@ -1460,6 +1462,18 @@ namespace TensileLite
                 return;
             }
             const size_t world = m_world;
+            if(isFusedRSFamily(m_fusedA2A))
+            {
+                const size_t m     = freeSizeA(0);
+                const size_t segN  = tokens / world;
+                const size_t slots = m_fusedA2A == FusedA2A::GemmAR ? 2 * world : world;
+                m_tensors[ContractionProblemGemm::TENSOR::A2A_BUF]
+                    = {"a2aBuf",
+                       m_tensors[ContractionProblemGemm::TENSOR::D].dataType(),
+                       {m, segN, slots},
+                       {1, m, m * segN}};
+                return;
+            }
             const size_t shard = m_fusedA2AExtent / world;
             m_tensors[ContractionProblemGemm::TENSOR::A2A_BUF]
                 = {"a2aBuf",

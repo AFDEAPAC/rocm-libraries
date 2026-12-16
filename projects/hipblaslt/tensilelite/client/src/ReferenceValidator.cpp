@@ -39,6 +39,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -51,6 +52,62 @@ namespace TensileLite
     {
         namespace
         {
+            // FC_DUMP_DIR=<dir>: write card's host A and B and its device D (raw bytes) to
+            // <dir>/rank<card>_{A,B,D}.bin and their sizes and strides to <dir>/rank<card>_meta.txt,
+            // so an external program can recompute the collective on the same data.
+            void dumpRankTensors(ContractionProblemGemm const& problem,
+                                 ContractionInputs const&      reference,
+                                 ContractionInputs const&      result,
+                                 size_t                        card)
+            {
+                char const* dir = std::getenv("FC_DUMP_DIR");
+                if(dir == nullptr || *dir == '\0')
+                    return;
+                std::string const prefix = std::string(dir) + "/rank" + std::to_string(card) + "_";
+                auto const&       tensors = problem.tensors();
+                auto const&       a       = tensors[ContractionProblemGemm::TENSOR::A];
+                auto const&       b       = tensors[ContractionProblemGemm::TENSOR::B];
+                auto const&       d       = tensors[ContractionProblemGemm::TENSOR::D];
+                auto write = [&](char const* name, void const* p, size_t bytes) {
+                    std::ofstream f(prefix + name + ".bin", std::ios::binary);
+                    f.write(static_cast<char const*>(p), static_cast<std::streamsize>(bytes));
+                };
+                write("A", reference.a, a.totalAllocatedBytes());
+                write("B", reference.b, b.totalAllocatedBytes());
+                std::vector<char> hostD(d.totalAllocatedBytes());
+                if(result.gpu)
+                    HIP_CHECK_EXC(
+                        hipMemcpy(hostD.data(), result.d, hostD.size(), hipMemcpyDeviceToHost));
+                else
+                    std::memcpy(hostD.data(), result.d, hostD.size());
+                write("D", hostD.data(), hostD.size());
+                auto const& r = tensors[ContractionProblemGemm::TENSOR::A2A_BUF];
+                bool const  dumpR = isFusedRSFamily(problem.fusedA2A()) && result.a2aBuf != nullptr;
+                if(dumpR)
+                {
+                    std::vector<char> hostR(r.totalAllocatedBytes());
+                    HIP_CHECK_EXC(hipMemcpy(hostR.data(), result.a2aBuf, hostR.size(), hipMemcpyDeviceToHost));
+                    write("R", hostR.data(), hostR.size());
+                }
+                std::ofstream meta(prefix + "meta.txt");
+                auto describe = [&](char const* name, TensorDescriptor const& t) {
+                    meta << name << " bytes " << t.totalAllocatedBytes() << " sizes";
+                    for(auto s : t.sizes())
+                        meta << " " << s;
+                    meta << " strides";
+                    for(auto s : t.strides())
+                        meta << " " << s;
+                    meta << "\n";
+                };
+                describe("A", a);
+                describe("B", b);
+                describe("D", d);
+                if(dumpR)
+                    describe("R", r);
+                meta << "world " << problem.world() << "\nfusedA2A " << problem.fusedA2A()
+                     << "\n";
+            }
+
             // Routes the SolveCPU timers to the per-solution categories for its lifetime.
             struct PerSolutionRefScope
             {
@@ -185,8 +242,16 @@ namespace TensileLite
                         SolveCPU(deviceProblem(d), m_referenceInputs[d].get(), m_elementsToValidate);
                 }
 
+                // GemmAR's receive reference holds the reduced segments, so the reductions come first.
                 if(auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(problem);
-                   gemm != nullptr && gemm->fusedA2A() == FusedA2A::GemmA2A)
+                   gemm != nullptr && isFusedRSReduce(gemm->fusedA2A()))
+                {
+                    ScopedTimer timer("cpu_reference_gemm_rs");
+                    gemmRSReferences(*gemm);
+                }
+                if(auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(problem);
+                   gemm != nullptr
+                   && (gemm->fusedA2A() == FusedA2A::GemmA2A || isFusedRSFamily(gemm->fusedA2A())))
                     referenceRecvs(*gemm);
 
                 // The references now match the inputs as of these epochs.
@@ -356,7 +421,29 @@ namespace TensileLite
                         reference.emplace(dynamic_cast<ContractionInputs const&>(*m_referenceInputs[card]));
                         result.emplace(dynamic_cast<ContractionInputs const&>(*inputs));
                     }
+                    bool const gemmRS = isFusedRSReduce(problem->fusedA2A());
+                    if(gemmRS)
+                        reference->d = m_gemmRSReduced.at(card).data();
                     rv = validate(*problem, *reference, *result);
+                    dumpRankTensors(*problem, *reference, *result, card);
+                    if(gemmRS)
+                    {
+                        size_t const mismatches = gemmRSOwnSegmentMismatches(*problem,
+                                                                             card,
+                                                                             m_devices->size(),
+                                                                             m_gemmRSReduced.at(card),
+                                                                             result->d,
+                                                                             result->gpu);
+                        std::cout << "GemmRS rank " << card
+                                  << ": own-segment elements not equal to the reference: " << mismatches
+                                  << std::endl;
+                        if(mismatches != 0)
+                        {
+                            rv                = false;
+                            m_errorInSolution = true;
+                            m_error           = true;
+                        }
+                    }
 
                     // OutputPeerD: this card's D also holds the slice of every other card.
                     if(m_split != nullptr && problem->outputPeerD())
@@ -443,6 +530,7 @@ namespace TensileLite
                         auto const& problem
                             = dynamic_cast<ContractionProblemGemm const&>(*m_problem);
                         void const* ref = m_fusedA2A == FusedA2A::GemmA2A
+                                                  || isFusedRSFamily(m_fusedA2A)
                                               ? m_referenceRecvs[d].data()
                                           : problem.a2aStagingKeep() ? m_a2aGemmB[d].data()
                                                                      : nullptr;
@@ -498,6 +586,41 @@ namespace TensileLite
             const size_t dMStride = dDesc.strides()[problem.freeIndices()[0].d];
             const size_t dNStride = dDesc.strides()[problem.freeIndices()[1].d];
 
+            if(isFusedRSReduce(problem.fusedA2A()))
+            {
+                // Slot src of rank dst holds rank src's golden D over dst's token segment, [token,
+                // feature]; slot dst stays zero. GemmAR: slots W + s hold segment s of the reduced
+                // D (owner s's m_gemmRSReduced), so slots W..2W-1 are the all-reduced D, M x N.
+                const bool   gemmAR = problem.fusedA2A() == FusedA2A::GemmAR;
+                const size_t M      = problem.freeSizeA(0);
+                const size_t S      = N / W;
+                m_referenceRecvs.assign(W, std::vector<uint8_t>((gemmAR ? 2 : 1) * W * S * M * elem));
+                for(size_t src = 0; src < W; src++)
+                {
+                    auto const* goldenD = static_cast<uint8_t const*>(
+                        dynamic_cast<ContractionInputs const&>(*m_referenceInputs[src]).d);
+                    for(size_t dst = 0; dst < W; dst++)
+                        for(size_t t = 0; dst != src && t < S; t++)
+                            for(size_t f = 0; f < M; f++)
+                                std::memcpy(
+                                    m_referenceRecvs[dst].data() + ((src * S + t) * M + f) * elem,
+                                    goldenD + (f * dMStride + (dst * S + t) * dNStride) * elem,
+                                    elem);
+                }
+                for(size_t s = 0; gemmAR && s < W; s++)
+                {
+                    auto const* reduced = m_gemmRSReduced.at(s).data();
+                    for(size_t dst = 0; dst < W; dst++)
+                        for(size_t t = 0; t < S; t++)
+                            for(size_t f = 0; f < M; f++)
+                                std::memcpy(m_referenceRecvs[dst].data()
+                                                + (((W + s) * S + t) * M + f) * elem,
+                                            reduced + (f * dMStride + (s * S + t) * dNStride) * elem,
+                                            elem);
+                }
+                return;
+            }
+
             // Slot src of rank dst holds features [dst*nShard, (dst+1)*nShard) of rank src's
             // golden D, [token, feature].
             m_referenceRecvs.assign(W, std::vector<uint8_t>(W * N * nShard * elem));
@@ -513,6 +636,89 @@ namespace TensileLite
                                 goldenD + ((dst * nShard + f) * dMStride + t * dNStride) * elem,
                                 elem);
             }
+        }
+
+        void ReferenceValidator::gemmRSReferences(ContractionProblemGemm const& problem)
+        {
+            auto const&  dDesc = problem.d();
+            const size_t M     = problem.freeSizeA(0);
+            const size_t N     = problem.freeSizeB(0);
+            if(m_elementsToValidate > 0 && m_elementsToValidate < dDesc.totalLogicalElements())
+                throw std::runtime_error("GemmRS validation needs every element of D (NumElementsToValidate -1).");
+            std::vector<std::vector<float>> partials;
+            for(size_t d = 0; d < m_referenceInputs.size(); d++)
+            {
+                auto unrounded = dynamic_cast<ContractionProblemGemm const&>(*deviceProblem(d));
+                for(auto t : {ContractionProblemGemm::TENSOR::C, ContractionProblemGemm::TENSOR::D})
+                    unrounded.resetTensor(t, rocisa::DataType::Float, {M, N, 1}, {1, M, M * N});
+                partials.emplace_back(M * N);
+                ContractionInputs inputs = dynamic_cast<ContractionInputs const&>(*m_referenceInputs[d]);
+                inputs.c = inputs.d = partials.back().data();
+                SolveCPU(&unrounded, &inputs, 0);
+            }
+            gemmRSReducedReferences(problem, goldenDs(), partials, m_gemmRSReduced);
+        }
+
+        std::vector<void const*> ReferenceValidator::goldenDs() const
+        {
+            std::vector<void const*> golden;
+            for(auto const& ref : m_referenceInputs)
+                golden.push_back(dynamic_cast<ContractionInputs const&>(*ref).d);
+            return golden;
+        }
+
+        void gemmRSReducedReferences(ContractionProblemGemm const&          problem,
+                                     std::vector<void const*> const&        golden,
+                                     std::vector<std::vector<float>> const& partials,
+                                     std::vector<std::vector<uint8_t>>&     reduced)
+        {
+            auto const&  dDesc    = problem.d();
+            const size_t W        = golden.size();
+            const size_t M        = problem.freeSizeA(0);
+            const size_t S        = problem.freeSizeB(0) / W;
+            const size_t dMStride = dDesc.strides()[problem.freeIndices()[0].d];
+            const size_t dNStride = dDesc.strides()[problem.freeIndices()[1].d];
+            const size_t bytes    = dDesc.totalAllocatedBytes();
+            reduced.assign(W, {});
+            for(size_t d = 0; d < W; d++)
+            {
+                auto const* own = static_cast<uint8_t const*>(golden[d]);
+                reduced[d].assign(own, own + bytes);
+                auto* ref = reinterpret_cast<BFloat16*>(reduced[d].data());
+                for(size_t t = d * S; t < (d + 1) * S; t++)
+                    for(size_t f = 0; f < M; f++)
+                    {
+                        const size_t i   = f * dMStride + t * dNStride;
+                        float        sum = partials[d][f + t * M];
+                        for(size_t s = 0; s < W; s++)
+                            if(s != d)
+                                sum += static_cast<float>(static_cast<BFloat16 const*>(golden[s])[i]);
+                        ref[i] = BFloat16(sum);
+                    }
+            }
+        }
+
+        size_t gemmRSOwnSegmentMismatches(ContractionProblemGemm const& problem,
+                                          size_t                        rank,
+                                          size_t                        world,
+                                          std::vector<uint8_t> const&   reduced,
+                                          void const*                   d,
+                                          bool                          gpu)
+        {
+            const size_t M     = problem.freeSizeA(0);
+            const size_t S     = problem.freeSizeB(0) / world;
+            const size_t first = rank * S * M;
+            std::vector<BFloat16> own(S * M);
+            auto const* src = static_cast<BFloat16 const*>(d) + first;
+            if(gpu)
+                HIP_CHECK_EXC(hipMemcpy(own.data(), src, own.size() * sizeof(BFloat16), hipMemcpyDeviceToHost));
+            else
+                std::copy(src, src + own.size(), own.begin());
+            auto const* ref = reinterpret_cast<BFloat16 const*>(reduced.data()) + first;
+            size_t      mismatches = 0;
+            for(size_t i = 0; i < own.size(); i++)
+                mismatches += own[i].data != ref[i].data;
+            return mismatches;
         }
 
         bool ReferenceValidator::checkResults(TensorDescriptor const& tensor,

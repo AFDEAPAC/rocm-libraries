@@ -92,7 +92,7 @@ from ..Common.ValidParameters import validParameters, \
                                             SW_INSTRUCTION_PREFETCH_AUTO
 from .Naming import getSolutionNameFull
 from .mxs_interleave_extra import extraVgprMatters
-from .Problem import ProblemType
+from .Problem import ProblemType, FUSED_RS_FAMILY
 from .lds_layout import format_lds_layout
 from .segment_interleave import evaluate as segIntEval, aligned_budget_ok as segAlignedBudget, \
   b_rotate_reason as segBRotateReason, \
@@ -3560,6 +3560,13 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason,
                "FusedA2A=%s requires a gfx94x/gfx95x/gfx1250 ISA" % fusedA2A)
         return
+      if fusedA2A in FUSED_RS_FAMILY and isa[:2] not in ((9, 5), (12, 5)):
+        reject(state, printRejectionReason, "FusedA2A=%s requires a gfx950 or gfx1250 ISA" % fusedA2A)
+        return
+      if fusedA2A == "GemmAR" and isa[:2] != (9, 5):
+        # The all-gather stage builds gfx9 SGPR SDMA packets only.
+        reject(state, printRejectionReason, "FusedA2A=%s requires a gfx950 ISA" % fusedA2A)
+        return
       if isPersistent(state):
         reject(state, printRejectionReason,
                "FusedA2A=%s requires TileProcessingStrategy=None" % fusedA2A)
@@ -3578,11 +3585,11 @@ class Solution(collections.abc.Mapping):
         return
       state["InternalSupportParams"]["SupportUserGSU"] = False # Disable UserGSU for the last-WG election
 
-    if fusedA2A == "GemmA2A":
+    if fusedA2A == "GemmA2A" or fusedA2A in FUSED_RS_FAMILY:
       if not state["ProblemType"]["DestDataType"].isBFloat16():
-        reject(state, printRejectionReason, "FusedA2A=GemmA2A requires a bf16 D")
+        reject(state, printRejectionReason, "FusedA2A=%s requires a bf16 D" % fusedA2A)
         return
-      if isa[:2] == (12, 5):
+      if fusedA2A == "GemmA2A" and isa[:2] == (12, 5):
         if state["StoreRemapVectorWidth"] == -1:
           state["StoreRemapVectorWidth"] = 0
         unsupported = [name for name in ("UseSubtileImpl", "CompactLoopStore", "StoreRemapVectorWidth")
@@ -3590,6 +3597,22 @@ class Solution(collections.abc.Mapping):
         if unsupported:
           reject(state, printRejectionReason,
                  "FusedA2A=GemmA2A on gfx1250 does not support %s" % ", ".join(unsupported))
+          return
+
+    if fusedA2A in FUSED_RS_FAMILY:
+      cs, ck = state["ClusterDim"]
+      for bad, need in ((not state["ProblemType"]["HighPrecisionAccumulate"], "HighPrecisionAccumulate"),
+                        (cs & (cs - 1) or ck & (ck - 1), "a power-of-two ClusterDim"),
+                        (state["ClusterAIDMapping"] != -1, "ClusterAIDMapping=-1"),
+                        (state["WorkGroupMapping"] != 1, "WorkGroupMapping=1"),
+                        (state["WorkGroupMappingXCC"] != 1, "WorkGroupMappingXCC=1"),
+                        (state["SpaceFillingAlgo"], "SpaceFillingAlgo=[]"),
+                        (state["UseSubtileImpl"], "UseSubtileImpl=0"),
+                        (state["InterleaveAlpha"] == 2, "InterleaveAlpha != 2"),
+                        (state["CompactLoopStore"], "CompactLoopStore=False"),
+                        (state["StoreRemapVectorWidth"] != 0, "StoreRemapVectorWidth=0")):
+        if bad:
+          reject(state, printRejectionReason, "FusedA2A=%s requires %s" % (fusedA2A, need))
           return
 
     if state["A2ASubRounds"] != 1 and fusedA2A != "A2AGemm":
