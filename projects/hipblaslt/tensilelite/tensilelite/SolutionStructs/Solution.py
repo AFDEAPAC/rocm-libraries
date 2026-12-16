@@ -3662,6 +3662,27 @@ class Solution(collections.abc.Mapping):
       state["OptNoLoadLoop"] = 0
       state["SuppressNoLoadLoop"] = False
 
+    if fusedA2A == "AGGemm":
+      _disableRuntimeStaggerU(state)
+      for bad, need in ((isa[:2] != (9, 5), "a gfx95x ISA"),
+                        (not state["ProblemType"]["DataTypeB"].isBFloat16(), "a bf16 B"),
+                        (state["ProblemType"]["TransposeB"], "TransposeB=False"),
+                        (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"],
+                         "SwizzleTensorA=SwizzleTensorB=False"),
+                        (state["UseSubtileImpl"], "UseSubtileImpl=0"),
+                        (state.get("TDMInst", 0), "TDMInst=0"),
+                        (state["ClusterDim"] != [1, 1], "ClusterDim=[1, 1]"),
+                        (not state["BufferLoad"], "BufferLoad=1"),
+                        (state["WorkGroupMapping"] != 1, "WorkGroupMapping=1"),
+                        (state["WorkGroupMappingXCC"] != 1, "WorkGroupMappingXCC=1"),
+                        (state["SpaceFillingAlgo"], "SpaceFillingAlgo=[]")):
+        if bad:
+          reject(state, printRejectionReason, "FusedA2A=AGGemm requires " + need)
+          return
+      # An optimized NLL stores and ends the kernel, which would skip the exit tally.
+      state["OptNoLoadLoop"] = 0
+      state["SuppressNoLoadLoop"] = False
+
     if state["GlobalSplitU"] == 0 and state["AdaptiveGemmGSUA"] == 1:
       reject(state, printRejectionReason, "AdaptiveGemmGSUA requires GSU enablement")
       return
@@ -5379,7 +5400,7 @@ class Solution(collections.abc.Mapping):
       if not isaInfoMap[isa].archCaps["HasSchedMode"]: return 0
       if state["ProblemType"]["Sparse"]: return 0
       if state["ProblemType"]["DataType"].isSingle(): return 0
-      if state["ProblemType"]["FusedA2A"] == "A2AGemm": return 0
+      if state["ProblemType"]["FusedA2A"] in ("A2AGemm", "AGGemm"): return 0
 
       # parameters not tested yet:
       supportedParameters = {

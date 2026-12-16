@@ -183,8 +183,12 @@ namespace TensileLite
                 return;
             const size_t macroTileN = solution.sizeMapping.macroTile.y;
             const size_t tokenTiles = (gemm->freeSizeB(0) + macroTileN - 1) / macroTileN;
+            // AGGemm: cursors, flag[tokenBlock], then the grid tally on its own line.
             const size_t counterBytes
-                = gemm->fusedA2A() == FusedA2A::GemmA2A
+                = gemm->fusedA2A() == FusedA2A::AGGemm
+                      ? kA2AGemmFlagOffset + fusedA2AAlignLine(tokenTiles * sizeof(uint32_t))
+                            + sizeof(uint32_t)
+                  : gemm->fusedA2A() == FusedA2A::GemmA2A
                       ? kCounter1Offset + world * tokenTiles * sizeof(uint32_t)
                       : a2aGemmCounterBytes(*gemm, solution, hardware, world);
             const size_t synchronizerBytes
@@ -262,14 +266,15 @@ namespace TensileLite
                 const HsaQueueResource* q = queue ? &queue->queueResource() : nullptr;
                 scratch.fusedA2APeers[j]
                     = {(char*)devices[j]->commFlags + channel * FUSED_A2A_FLAG_BLOCK_BYTES,
-                       mode == FusedA2A::GemmA2A || j == rank ? peer.a2aBuf
-                                                              : const_cast<void*>(peer.b),
+                       mode == FusedA2A::AGGemm || (mode == FusedA2A::A2AGemm && j != rank)
+                           ? const_cast<void*>(peer.b)
+                           : peer.a2aBuf,
                        queue ? queue->ringBase() : nullptr,
                        q ? (void*)q->Queue_read_ptr_aql : nullptr,
                        q ? (void*)q->Queue_write_ptr_aql : nullptr,
                        q ? (void*)q->Queue_DoorBell_aql : nullptr};
             }
-            if(mode == FusedA2A::A2AGemm && world > 1)
+            if((mode == FusedA2A::A2AGemm || mode == FusedA2A::AGGemm) && world > 1)
             {
                 bool remote = false;
                 for(size_t j = 0; j < world; j++)

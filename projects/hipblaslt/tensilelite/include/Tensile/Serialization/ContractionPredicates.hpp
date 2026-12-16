@@ -148,6 +148,7 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::FusedA2AEqual>(),
                      Base::template Pair<Predicates::Contraction::GemmA2AShape>(),
                      Base::template Pair<Predicates::Contraction::A2AGemmShape>(),
+                     Base::template Pair<Predicates::Contraction::AGGemmShape>(),
                      Base::template Pair<Predicates::Contraction::MXBlockA>(),
                      Base::template Pair<Predicates::Contraction::MXBlockB>(),
                      Base::template Pair<Predicates::Contraction::MXBlockFreeA>(),
@@ -733,6 +734,12 @@ namespace TensileLite
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::A2AGemmShape, IO>
             : public AutoMappingTraits<Predicates::Contraction::A2AGemmShape, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::AGGemmShape, IO>
+            : public AutoMappingTraits<Predicates::Contraction::AGGemmShape, IO>
         {
         };
 

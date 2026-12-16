@@ -3229,6 +3229,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     module.addComment1("global read addresses: work-group") # is this comment needed?
     if not forceNoTileCode:
       module.add(self.graWorkGroup(kernel, tensorParametersA, tensorParametersB))
+      module.add(self.agSetup(kernel, tensorParametersB))
 
 
     self.dontAppendCode = forceNoTileCode
@@ -6111,6 +6112,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.states.storeAlign8 = True
 
     module.add(self.a2aExitTally(kernel))
+    module.add(self.agExitTally(kernel))
 
     # Start of post-loop code
     if 1:
@@ -8434,6 +8436,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.add(self.closeLoop(kernel, tensorParametersA, tensorParametersB, i, True))
 
     module.add(self.a2aExitTally(kernel))
+    module.add(self.agExitTally(kernel))
 
     # Drop GlobalReadIncs* from the free pool so endSummation's store-phase SRDs don't
     # re-check-out an already-grabbed slot.
@@ -11694,6 +11697,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     self.defineSgpr("NumWorkGroups0", 1)
     self.defineSgpr("NumWorkGroups1", 1)
+
+    # AGGemm: the grid size and the token-block count for the exit tally, latched in agSetup
+    # because NumWorkGroups0/1 can be borrowed as temps later.
+    if kernel["ProblemType"]["FusedA2A"] == "AGGemm":
+      self.defineSgpr("AGTotalWGs", 1)
+      self.defineSgpr("AGNumTokenBlocks", 1)
 
     # Persistent copy of the grid-wide WG count for the counter3 last-WG election;
     # latched in graWorkGroup because NumWorkGroups0/1 can be borrowed as temps later.

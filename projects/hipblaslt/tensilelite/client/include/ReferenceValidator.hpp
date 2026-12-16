@@ -209,6 +209,7 @@ namespace TensileLite
             bool validateSolution(size_t card, std::shared_ptr<ProblemInputs> inputs);
             void referenceRecvs(ContractionProblemGemm const& problem);
             void interleaveA2AGemmReferences(ContractionProblemGemm const& problem);
+            void gatherAGGemmReferences(ContractionProblemGemm const& problem);
         };
     } // namespace Client
 } // namespace TensileLite

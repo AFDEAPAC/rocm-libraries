@@ -1459,6 +1459,13 @@ namespace TensileLite
                        {1, k}};
                 return;
             }
+            if(m_fusedA2A == FusedA2A::AGGemm)
+            {
+                // AGGemm gathers into B itself; a2aBuf is unused.
+                m_tensors[ContractionProblemGemm::TENSOR::A2A_BUF]
+                    = {"a2aBuf", m_tensors[ContractionProblemGemm::TENSOR::B].dataType(), {1}, {1}};
+                return;
+            }
             const size_t world = m_world;
             const size_t shard = m_fusedA2AExtent / world;
             m_tensors[ContractionProblemGemm::TENSOR::A2A_BUF]

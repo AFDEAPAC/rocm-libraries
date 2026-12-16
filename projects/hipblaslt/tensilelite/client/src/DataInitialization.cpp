@@ -36,6 +36,7 @@
 #include "Utility.hpp"
 // #include "DataInitializationTyped.hpp"
 
+#include <Tensile/FusedA2A.hpp>
 #include <Tensile/Utils.hpp>
 
 #include <hip/hip_runtime.h>
@@ -1455,6 +1456,10 @@ namespace TensileLite
             if(args.count("mx-b-block") && args["mx-b-block"].as<int>() > 0)
                 m_problemDependentData = true;
             if(m_mxDataGenerator == 1)
+                m_problemDependentData = true;
+            // AGGemm gathers into B in place, so the cached inputs do not survive a launch:
+            // take the path that copies them again for every problem and run.
+            if(args.count("fused-a2a") && args["fused-a2a"].as<FusedA2A>() == FusedA2A::AGGemm)
                 m_problemDependentData = true;
 
             allocNewCPUInputs();

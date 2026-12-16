@@ -924,6 +924,8 @@ class ProblemPredicate(Properties.Predicate):
 
         if state['ProblemType'].get('FusedA2A') == 'A2AGemm':
             rv += [cls('A2AGemmShape', value=state['DepthU'] * state['A2ASubRounds'])]
+        if state['ProblemType'].get('FusedA2A') == 'AGGemm':
+            rv += [cls('AGGemmShape', value=state['MacroTile1'])]
 
         return rv
 

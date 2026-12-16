@@ -51,6 +51,35 @@ namespace TensileLite
     {
         namespace
         {
+            // AGGemm: how much of the peers' slices of card's device B holds the gathered reference
+            // and how much still holds the bf16 NaN poison, so a wrong D can be traced to the
+            // copy or to the GEMM's reads.
+            void reportAGGemmGatheredB(ContractionProblemGemm const& problem,
+                                       ContractionInputs const&      reference,
+                                       ContractionInputs const&      result,
+                                       size_t                        card)
+            {
+                auto const&  b     = problem.b();
+                size_t const world = problem.world();
+                size_t const ldb   = b.strides()[problem.freeIndicesB()[0].i];
+                size_t const slice = ldb * (problem.freeSizeB(0) / world);
+                std::vector<uint16_t> device(slice * world);
+                HIP_CHECK_EXC(hipMemcpy(
+                    device.data(), result.b, device.size() * sizeof(uint16_t), hipMemcpyDeviceToHost));
+                auto const* ref   = static_cast<uint16_t const*>(reference.b);
+                size_t      equal = 0, poison = 0;
+                for(size_t s = 0; s < world; s++)
+                    if(s != card)
+                        for(size_t i = s * slice; i < (s + 1) * slice; i++)
+                        {
+                            equal += device[i] == ref[i];
+                            poison += device[i] == 0xFFFF;
+                        }
+                std::cout << "AGGemm rank " << card << " device B, peers' slices: " << equal << " of "
+                          << slice * (world - 1) << " equal the reference, " << poison
+                          << " still poison" << std::endl;
+            }
+
             // Routes the SolveCPU timers to the per-solution categories for its lifetime.
             struct PerSolutionRefScope
             {
@@ -178,6 +207,9 @@ namespace TensileLite
                 if(auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(problem);
                    gemm != nullptr && gemm->fusedA2A() == FusedA2A::A2AGemm)
                     interleaveA2AGemmReferences(*gemm);
+                if(auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(problem);
+                   gemm != nullptr && gemm->fusedA2A() == FusedA2A::AGGemm)
+                    gatherAGGemmReferences(*gemm);
 
                 {
                     ScopedTimer timer("cpu_reference_gemm");
@@ -357,6 +389,9 @@ namespace TensileLite
                         result.emplace(dynamic_cast<ContractionInputs const&>(*inputs));
                     }
                     rv = validate(*problem, *reference, *result);
+                    if(problem->fusedA2A() == FusedA2A::AGGemm && problem->world() > 1
+                       && result->gpu)
+                        reportAGGemmGatheredB(*problem, *reference, *result, card);
 
                     // OutputPeerD: this card's D also holds the slice of every other card.
                     if(m_split != nullptr && problem->outputPeerD())
@@ -486,6 +521,35 @@ namespace TensileLite
                                     kLocal * elem);
                 dynamic_cast<ContractionInputs&>(*m_referenceInputs[d]).b = m_a2aGemmB[d].data();
             }
+        }
+
+        void ReferenceValidator::gatherAGGemmReferences(ContractionProblemGemm const& problem)
+        {
+            const size_t world      = m_referenceInputs.size();
+            auto const&  b          = problem.b();
+            const size_t ldb        = b.strides()[problem.freeIndicesB()[0].i];
+            const size_t sliceBytes = ldb * (problem.freeSizeB(0) / world) * b.elementBytes();
+            const size_t bytes      = b.totalAllocatedBytes();
+
+            // Every rank's reference B: slice s from rank s, as ncclAllGather leaves it.
+            std::vector<uint8_t const*> srcs;
+            for(auto const& ref : m_referenceInputs)
+                srcs.push_back(
+                    static_cast<uint8_t const*>(dynamic_cast<ContractionInputs const&>(*ref).b));
+            m_a2aGemmB.assign(1, std::vector<uint8_t>(srcs[0], srcs[0] + bytes));
+            for(size_t s = 0; s < world; s++)
+                std::memcpy(m_a2aGemmB[0].data() + s * sliceBytes,
+                            srcs[s] + s * sliceBytes,
+                            std::min(sliceBytes, bytes - s * sliceBytes));
+            for(size_t d = 0; d < world; d++)
+                dynamic_cast<ContractionInputs&>(*m_referenceInputs[d]).b = m_a2aGemmB[0].data();
+            // Ranks with the same B would hide a slice copied from the wrong rank or not at all.
+            if(world > 1 && 2 * sliceBytes <= bytes)
+                std::cout << "AGGemm reference: rank 1's own slice "
+                          << (std::memcmp(srcs[0] + sliceBytes, srcs[1] + sliceBytes, sliceBytes)
+                                  ? "differs from"
+                                  : "EQUALS")
+                          << " rank 0's initial slice 1" << std::endl;
         }
 
         void ReferenceValidator::referenceRecvs(ContractionProblemGemm const& problem)
